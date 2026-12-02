@@ -14,17 +14,22 @@ namespace Singularity.Apps.Files {
         public signal void changed();
 
         public static unowned TimeFormat get_default() {
-            if (instance == null) instance = new TimeFormat();
+            if (instance == null)
+                instance = new TimeFormat(GLib.SettingsSchemaSource.get_default());
             return instance;
         }
 
-        private TimeFormat() {
-            // Files also runs outside the Singularity desktop, where the
-            // schema (or the key, on an older desktop) may be missing.
-            var source = GLib.SettingsSchemaSource.get_default();
+        /**
+         * Reads the setting from @source. Anything short of a boolean
+         * "clock-use-12h" key in dev.sinty.desktop leaves times 24-hour:
+         * Files also runs outside the Singularity desktop, where there may
+         * be no schemas at all, no desktop schema, or an older one.
+         */
+        public TimeFormat(GLib.SettingsSchemaSource? source) {
             var schema = source != null ? source.lookup(DESKTOP_SCHEMA, true) : null;
             if (schema == null || !schema.has_key(KEY_12H)) return;
-            desktop = new GLib.Settings(DESKTOP_SCHEMA);
+            if (!schema.get_key(KEY_12H).get_value_type().equal(VariantType.BOOLEAN)) return;
+            desktop = new GLib.Settings.full(schema, null, null);
             desktop.changed[KEY_12H].connect(() => changed());
         }
 

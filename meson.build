@@ -104,7 +104,7 @@ time_format_test = executable('time-format-test',
   dependencies: [dependency('glib-2.0'), dependency('gobject-2.0'), dependency('gio-2.0')],
   c_args: ['-DGETTEXT_PACKAGE="singularity-files"'],
 )
-test('time-format', time_format_test)
+test('time-format', time_format_test, env: ['GSETTINGS_BACKEND=memory'])
 test('folder-templates-strings', find_program('python3'),
   args: [
     files('data/folder-templates-strings.py'),
