@@ -55,6 +55,7 @@ sources = files(
   'src/cloud_view.vala',
   'src/cloud_mount_actions.vala',
   'src/folder_templates.vala',
+  'src/time_format.vala',
   'src/new_folder_dialog.vala',
   'src/archive/archive_dialogs.vala',
 ) + archive_sources
@@ -98,6 +99,12 @@ folder_templates_test = executable('folder-templates-test',
 test('folder-templates', folder_templates_test,
   env: ['FOLDER_TEMPLATES_JSON=' + meson.current_source_dir() / 'data' / 'folder-templates.json'],
 )
+time_format_test = executable('time-format-test',
+  files('src/time_format.vala', 'tests/time_format_test.vala'),
+  dependencies: [dependency('glib-2.0'), dependency('gobject-2.0'), dependency('gio-2.0')],
+  c_args: ['-DGETTEXT_PACKAGE="singularity-files"'],
+)
+test('time-format', time_format_test)
 test('folder-templates-strings', find_program('python3'),
   args: [
     files('data/folder-templates-strings.py'),

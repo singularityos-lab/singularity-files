@@ -202,7 +202,7 @@ namespace Singularity.Apps.Files {
         private string describe (GLib.File file, FileInfo info) {
             string when = "";
             var dt = info.get_modification_date_time ();
-            if (dt != null) when = dt.to_local ().format ("%-d %b %Y, %H:%M");
+            if (dt != null) when = TimeFormat.date_time (dt.to_local (), "%-d %b %Y, ");
             if (info.get_file_type () == FileType.DIRECTORY) {
                 int count = 0;
                 try {
