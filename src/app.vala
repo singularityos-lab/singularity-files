@@ -1769,7 +1769,7 @@ namespace Singularity.Apps {
                     var now = new GLib.DateTime.now_local();
                     var diff = now.difference(mtime) / GLib.TimeSpan.DAY;
                     if (diff == 0)
-                        label.label = mtime.format(_("%H:%M"));
+                        label.label = Files.TimeFormat.time(mtime);
                     else if (diff < 365)
                         label.label = mtime.format(_("%b %d"));
                     else
@@ -1782,6 +1782,11 @@ namespace Singularity.Apps {
             col_modified.fixed_width = 90;
             col_modified.resizable = true;
             file_view.append_column(col_modified);
+            // Resetting the factory rebinds the visible rows.
+            Files.TimeFormat.get_default().changed.connect(() => {
+                col_modified.factory = null;
+                col_modified.factory = factory_modified;
+            });
 
             // Sorters make the column headers clickable. The actual ordering is
             // still applied by sort_files() (it keeps folders first and honours
@@ -5777,7 +5782,7 @@ namespace Singularity.Apps {
             if (info != null) {
                 var mod_time = info.get_modification_date_time();
                 if (mod_time != null) {
-                    add_info_row("Modified:", mod_time.to_local().format("%Y-%m-%d %H:%M"));
+                    add_info_row("Modified:", Files.TimeFormat.date_time(mod_time.to_local(), "%Y-%m-%d "));
                 }
                 if (info.has_attribute(FileAttribute.UNIX_MODE)) {
                     uint32 mode = info.get_attribute_uint32(FileAttribute.UNIX_MODE);

@@ -406,7 +406,7 @@ namespace Singularity.Apps.Files {
             var local = modified.to_local();
             var now = new DateTime.now_local();
             var diff = now.difference(local) / TimeSpan.DAY;
-            if (diff == 0) return local.format(_("%H:%M"));
+            if (diff == 0) return TimeFormat.time(local);
             if (diff < 365) return local.format(_("%b %d"));
             return local.format(_("%Y-%m-%d"));
         }
@@ -480,6 +480,11 @@ namespace Singularity.Apps.Files {
             col_modified.fixed_width = 90;
             col_modified.resizable = true;
             view.append_column(col_modified);
+            // Resetting the factory rebinds the visible rows.
+            TimeFormat.get_default().changed.connect(() => {
+                col_modified.factory = null;
+                col_modified.factory = modified_factory;
+            });
 
             var menu_gesture = new GestureClick();
             menu_gesture.button = 3;
