@@ -55,6 +55,7 @@ sources = files(
   'src/cloud_view.vala',
   'src/cloud_mount_actions.vala',
   'src/folder_templates.vala',
+  'src/system_folders.vala',
   'src/new_folder_dialog.vala',
   'src/archive/archive_dialogs.vala',
 ) + archive_sources
@@ -95,6 +96,12 @@ folder_templates_test = executable('folder-templates-test',
   files('src/folder_templates.vala', 'tests/folder_templates_test.vala'),
   dependencies: [dependency('glib-2.0'), dependency('gio-2.0'), dependency('json-glib-1.0')],
 )
+system_folders_test = executable('system-folders-test',
+  files('src/system_folders.vala', 'tests/system_folders_test.vala'),
+  dependencies: [dependency('glib-2.0')],
+)
+test('system-folders', system_folders_test)
+
 test('folder-templates', folder_templates_test,
   env: ['FOLDER_TEMPLATES_JSON=' + meson.current_source_dir() / 'data' / 'folder-templates.json'],
 )

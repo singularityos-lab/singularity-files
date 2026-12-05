@@ -90,6 +90,8 @@ namespace Singularity.Apps {
         private string[] _temp_archive_dirs = {};
         private HashTable<string, string> _archive_views = new HashTable<string, string>(str_hash, str_equal);
         private Singularity.Widgets.Banner? _archive_banner = null;
+        private Singularity.Widgets.Banner? _system_banner = null;
+        private bool _system_banner_hidden = false;
 
         private struct Bookmark {
             public string path;
@@ -2532,6 +2534,22 @@ namespace Singularity.Apps {
             _archive_banner.margin_end = 12;
             _archive_banner.margin_bottom = 6;
 
+            _system_banner = new Singularity.Widgets.Banner(
+                _("These are the system's own files. Changing them can stop the computer from starting."),
+                Singularity.Widgets.BannerStyle.WARNING);
+            _system_banner.icon_name = "dialog-warning-symbolic";
+            _system_banner.button_label = _("Go to Home");
+            _system_banner.secondary_label = _("Hide");
+            _system_banner.button_clicked.connect(() => navigate_user(File.new_for_path(Environment.get_home_dir())));
+            _system_banner.secondary_clicked.connect(() => {
+                _system_banner_hidden = true;
+                _system_banner.visible = false;
+            });
+            _system_banner.visible = false;
+            _system_banner.margin_start = 12;
+            _system_banner.margin_end = 12;
+            _system_banner.margin_bottom = 6;
+
             // The file-count label snaps to the opposite corner on hover
             // so the pointer never covers it.
             var count_overlay = new Gtk.Overlay();
@@ -2561,6 +2579,7 @@ namespace Singularity.Apps {
 
             outer.append(count_overlay);
             outer.append(_archive_banner);
+            outer.append(_system_banner);
 
             _ops_banner = new Gtk.Revealer();
             _ops_banner.transition_type = Gtk.RevealerTransitionType.SLIDE_UP;
@@ -4413,6 +4432,13 @@ namespace Singularity.Apps {
             _archive_banner.visible = true;
         }
 
+        private void sync_system_banner(File folder) {
+            if (_system_banner == null) return;
+            bool system = SystemFolders.holds(folder.get_path(), Environment.get_home_dir());
+            if (!system) _system_banner_hidden = false;
+            _system_banner.visible = system && !_system_banner_hidden;
+        }
+
         private void update_path_completions() {
             if (path_completion_list == null || path_completion_popover == null) return;
             // Clear existing rows
@@ -4860,6 +4886,7 @@ namespace Singularity.Apps {
                     settings.set_string("last-folder", uri);
                 update_path_bar(folder);
                 sync_archive_banner(folder);
+                sync_system_banner(folder);
                 sync_sidebar_active(folder);
 
                 // Navigation reaching here is always external (sidebar,
