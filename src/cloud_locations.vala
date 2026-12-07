@@ -27,6 +27,9 @@ namespace Singularity.Apps.Files {
             manager.needs_attention.connect(() => rebuild());
             manager.reloaded.connect(() => rebuild());
             mounts.changed.connect(() => rebuild());
+            var shared = Singularity.Collab.SharedFolders.get_default();
+            shared.added.connect(() => rebuild());
+            shared.removed.connect(() => rebuild());
             manager.load.begin((obj, res) => {
                 manager.load.end(res);
                 rebuild();
@@ -149,6 +152,22 @@ namespace Singularity.Apps.Files {
             return outer;
         }
 
+        private Widget build_shared_row(Singularity.Collab.SharedFolder folder) {
+            var row = new Singularity.Widgets.SidebarRow("folder-remote-symbolic", folder.session.title);
+            row.hexpand = true;
+            row.tooltip_text = folder.read_only
+                ? _("Shared by %s to view").printf(folder.owner)
+                : _("Shared by %s").printf(folder.owner);
+            var account = folder.account;
+            row.clicked.connect(() => {
+                set_active(account.id);
+                location_activated(account);
+            });
+            row.set_active(account.id == active_id);
+            rows[account.id] = row;
+            return row;
+        }
+
         private async void activate_account(string id) {
             var current = manager.get_account(id);
             if (current == null) return;
@@ -178,10 +197,23 @@ namespace Singularity.Apps.Files {
             while ((child = section.get_first_child()) != null) section.remove(child);
             rows.clear();
             section.append(new Separator(Orientation.HORIZONTAL));
-            section.append(new Singularity.Widgets.SidebarSectionLabel(_("Online Accounts")));
+            bool any_account = false;
             foreach (var account in manager.get_accounts_for(Capability.FILES)) {
                 if (!has_drive(account)) continue;
+                if (!any_account) {
+                    section.append(new Singularity.Widgets.SidebarSectionLabel(_("Online Accounts")));
+                    any_account = true;
+                }
                 section.append(build_row(account, mounts.for_account(account.id)));
+            }
+            bool any_shared = false;
+            foreach (var folder in Singularity.Collab.SharedFolders.get_default().list()) {
+                if (folder.hosting) continue;
+                if (!any_shared) {
+                    section.append(new Singularity.Widgets.SidebarSectionLabel(_("Shared With Me")));
+                    any_shared = true;
+                }
+                section.append(build_shared_row(folder));
             }
             section.visible = rows.size > 0;
             if (active_id != "" && !rows.has_key(active_id)) {

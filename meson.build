@@ -58,6 +58,7 @@ sources = files(
   'src/system_folders.vala',
   'src/new_folder_dialog.vala',
   'src/archive/archive_dialogs.vala',
+  'src/collab.vala',
 ) + archive_sources
 
 executable('singularity-files',
@@ -117,6 +118,20 @@ test('folder-templates-strings', find_program('python3'),
 subdir('plugins')
 
 # Data files
+service_conf = configuration_data()
+service_conf.set('bindir', get_option('prefix') / get_option('bindir'))
+configure_file(
+  input: 'data/dev.sinty.files.Collab.service.in',
+  output: 'dev.sinty.files.Collab.service',
+  configuration: service_conf,
+  install: true,
+  install_dir: get_option('datadir') / 'dbus-1' / 'services'
+)
+
+install_data('data/capabilities/dev.sinty.Collab.Folder1.ini',
+  install_dir: get_option('datadir') / 'singularity' / 'capabilities'
+)
+
 install_data('data/dev.sinty.files.desktop',
   install_dir: get_option('datadir') / 'applications'
 )

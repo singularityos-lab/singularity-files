@@ -244,6 +244,51 @@ namespace Singularity.Apps {
         }
 
         private bool _global_menu_name_requested = false;
+        private uint _collab_object_id = 0;
+        private bool _collab_service = false;
+        private Singularity.Collab.SharedFolder? _pending_shared = null;
+
+        private void export_collab() {
+            if (application_id != "dev.sinty.files" || _collab_object_id != 0) return;
+            var conn = get_dbus_connection();
+            if (conn == null) return;
+            try {
+                _collab_object_id = conn.register_object("/dev/sinty/files/Collab", new Files.FolderCollabBus(this));
+            } catch (Error e) {
+                warning("collab: %s", e.message);
+                return;
+            }
+            Bus.own_name_on_connection(conn, "dev.sinty.files.Collab", BusNameOwnerFlags.NONE, null, null);
+            var shared = Singularity.Collab.SharedFolders.get_default();
+            shared.added.connect((f) => {
+                if (f.hosting) hold();
+            });
+            shared.removed.connect((f) => {
+                if (f.hosting) release();
+            });
+        }
+
+        public void join_shared_folder(string session, string title, string snapshot, string role, string from) {
+            var folder = Singularity.Collab.SharedFolder.join(session, title, snapshot, role, from);
+            if (_collab_service) {
+                _collab_service = false;
+                release();
+            }
+            if (active_window != null && _cloud_view != null) {
+                _cloud_view.open_account(folder.account);
+                active_window.present();
+                return;
+            }
+            _pending_shared = folder;
+            activate();
+        }
+
+        private void share_folder_live(File folder, bool read_only, Gtk.Widget anchor) {
+            var shared = Singularity.Collab.SharedFolder.host(folder, read_only);
+            shared.invite(anchor, (person) => {
+                show_toast(_("Sharing %s with %s").printf(folder.get_basename(), person.name));
+            });
+        }
 
         private void ensure_global_menu_name() {
             if (_global_menu_name_requested) return;
@@ -887,6 +932,7 @@ namespace Singularity.Apps {
                 else if (args[i].has_prefix("--accept-label=")) picker_accept_label = args[i].substring(15);
                 else if (args[i].has_prefix("--parent=")) portal_parent = args[i].substring(9);
                 else if (args[i].has_prefix("--caller=")) portal_caller = args[i].substring(9);
+                else if (args[i] == "--collab-service") _collab_service = true;
                 else if (i > 0 && !args[i].has_prefix("--")) {
                     // Positional argument: a folder to open. Accept a path or
                     // a file:// URI; relative paths resolve against the CWD
@@ -905,6 +951,21 @@ namespace Singularity.Apps {
                 }
             }
             if (portal_mode) about_icon = picker_icon();
+            if (_collab_service) {
+                if (active_window != null) {
+                    _collab_service = false;
+                    return 0;
+                }
+                hold();
+                Timeout.add_seconds(30, () => {
+                    if (_collab_service) {
+                        _collab_service = false;
+                        release();
+                    }
+                    return Source.REMOVE;
+                });
+                return 0;
+            }
             activate();
             return 0;
         }
@@ -1023,6 +1084,7 @@ namespace Singularity.Apps {
         protected override void startup() {
             base.startup();
             FilesIntents.install(this);
+            export_collab();
 
             load_files_css();
             Files.Archives.ArchivePaths.remove_tree(archive_cache_root());
@@ -1550,7 +1612,12 @@ namespace Singularity.Apps {
                     start_folder = File.new_for_path(Environment.get_home_dir());
                 }
             }
-            navigate_user(start_folder);
+            if (_pending_shared != null && _cloud_view != null) {
+                _cloud_view.open_account(_pending_shared.account);
+                _pending_shared = null;
+            } else {
+                navigate_user(start_folder);
+            }
             if (!picker_mode) open_startup_archive();
 
             // Filename entry at bottom for save mode
@@ -3188,6 +3255,23 @@ namespace Singularity.Apps {
                 menu.add_item(_("Share…"), "singularity-share-symbolic", () => {
                     share_files(menu_target_files(item));
                 });
+                if (item.is_folder && item.file.get_path() != null) {
+                    var live = Singularity.Collab.SharedFolders.get_default().hosting(item.file);
+                    if (live != null) {
+                        menu.add_item(_("Stop Sharing Live"), "system-users-symbolic", () => {
+                            live.stop.begin();
+                        });
+                    } else if (!Files.CloudMountActions.covers(menu_target_files(item))) {
+                        var anchor = widget;
+                        var target = item.file;
+                        menu.add_item(_("Share Live…"), "system-users-symbolic", () => {
+                            share_folder_live(target, false, anchor);
+                        });
+                        menu.add_item(_("Share Live to View…"), "system-users-symbolic", () => {
+                            share_folder_live(target, true, anchor);
+                        });
+                    }
+                }
                 if (!menu_targets_folder(item)) {
                     menu.add_item(_("Copy Link"), "insert-link-symbolic", () => {
                         copy_link_files(menu_target_files(item));

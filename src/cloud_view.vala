@@ -133,8 +133,15 @@ namespace Singularity.Apps.Files {
             locations.location_gone.connect((id) => {
                 if (account == null || account.id != id) return;
                 cancellable.cancel();
+                var shared = drive as Singularity.Collab.SharedFolder;
                 drive = null;
                 store.remove_all();
+                if (shared != null) {
+                    show_status("folder-remote", _("Folder No Longer Shared"),
+                        _("%s stopped sharing %s.").printf(shared.owner, shared.session.title), null);
+                    update_path_bar();
+                    return;
+                }
                 show_status("singularity-account-generic", _("Online Account Unavailable"),
                     _("This account was removed or its files were switched off in Settings."), null);
                 update_path_bar();
@@ -157,8 +164,9 @@ namespace Singularity.Apps.Files {
                 var action = window.application.lookup_action(name) as SimpleAction;
                 if (action != null) action.set_enabled(!visible);
             }
-            upload_btn.visible = visible;
-            new_folder_btn.visible = visible;
+            var shared = drive as Singularity.Collab.SharedFolder;
+            upload_btn.visible = visible && (shared == null || !shared.read_only);
+            new_folder_btn.visible = visible && shared == null;
             refresh_btn.visible = visible;
             busy_spinner.visible = visible && busy > 0;
         }
@@ -180,6 +188,7 @@ namespace Singularity.Apps.Files {
             cancellable = new Cancellable();
             account = target;
             drive = CloudDrive.for_account(target);
+            watch_shared();
             trail.clear();
             var root = new CloudEntry();
             root.id = drive != null ? drive.root_id : "";
@@ -192,6 +201,19 @@ namespace Singularity.Apps.Files {
             set_bubbles_visible(true);
             activated();
             reload();
+        }
+
+        private ulong shared_changed_id = 0;
+        private Singularity.Collab.SharedFolder? watched = null;
+
+        private void watch_shared() {
+            if (watched != null && shared_changed_id != 0) watched.disconnect(shared_changed_id);
+            shared_changed_id = 0;
+            watched = drive as Singularity.Collab.SharedFolder;
+            if (watched == null) return;
+            shared_changed_id = watched.changed.connect(() => {
+                if (active && drive == watched) reload();
+            });
         }
 
         public Variant save_state() {
