@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Apps.Files {
@@ -18,7 +18,7 @@ namespace Singularity.Apps.Files {
         private string auto_name = "";
         private bool busy = false;
 
-        public NewFolderDialog(Gtk.Application app, Gtk.Window? parent, GLib.File folder) {
+        public NewFolderDialog(Sit.Application app, Sit.Window? parent, GLib.File folder) {
             base(app, true);
             parent_folder = folder;
             set_title(_("New Folder"));

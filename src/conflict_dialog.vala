@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Apps.Files {
@@ -9,7 +9,7 @@ namespace Singularity.Apps.Files {
         private Entry rename_entry;
         private bool answered = false;
 
-        public ConflictDialog (Gtk.Application app, ConflictRequest request, int remaining_hint) {
+        public ConflictDialog (Sit.Application app, ConflictRequest request, int remaining_hint) {
             base (app, true);
             this.request = request;
             transient_for = app.get_active_window ();

@@ -125,7 +125,7 @@ namespace Singularity.Apps.Files {
      * across all operations: sum(done_bytes) / sum(total_bytes).
      */
     public class FileOpsManager : Object {
-        public Gtk.Widget? progress_widget { get; set; default = null; }
+        public Sit.Widget? progress_widget { get; set; default = null; }
         public signal void state_changed();
         public signal void conflict(ConflictRequest request);
         public signal void password_needed(ArchivePasswordRequest request);

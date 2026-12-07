@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Accounts;
 
 namespace Singularity.Apps.Files {
@@ -38,9 +38,9 @@ namespace Singularity.Apps.Files {
             }
         }
 
-        public static void confirm_delete(Gtk.Window? parent, GLib.File[] files, owned CloudActionDone done) {
+        public static void confirm_delete(Sit.Window? parent, GLib.File[] files, owned CloudActionDone done) {
             if (files.length == 0) return;
-            var app = parent != null ? parent.application : (Gtk.Application) GLib.Application.get_default();
+            var app = parent != null ? parent.application : (Sit.Application) GLib.Application.get_default();
             var mount = CloudMounts.get_default().for_path(files[0].get_path());
             string account = mount != null ? mount.name : _("Online Account");
             string title = files.length == 1

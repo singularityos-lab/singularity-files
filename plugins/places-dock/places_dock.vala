@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity;
 
@@ -25,7 +25,7 @@ public class PlacesDockPlugin : Object, Singularity.Plugin, Singularity.DockCont
         context = null;
     }
 
-    public Gtk.Widget? get_settings_widget() {
+    public Sit.Widget? get_settings_widget() {
         return null;
     }
 

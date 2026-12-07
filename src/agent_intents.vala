@@ -234,7 +234,7 @@ namespace Singularity.Apps {
                 o.set_int_member ("files", files.length);
                 string device = text (args, "device");
                 if (device == "") {
-                    Gtk.Window? parent = app.active_window != null && app.active_window.get_mapped () ? app.active_window : null;
+                    Sit.Window? parent = app.active_window != null && app.active_window.get_mapped () ? app.active_window : null;
                     Singularity.Share.present (parent, new Singularity.ShareContent.for_files (files), app);
                     o.set_string_member ("shown", "the share sheet is open on screen, the person picks where");
                     reply (obj (o), null);

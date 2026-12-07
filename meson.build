@@ -10,7 +10,7 @@ subdir('po')
 gnome = import('gnome')
 
 # Dependencies
-gtk_dep = dependency('gtk4')
+gtk_dep = dependency('sit-1')
 gee_dep = dependency('gee-0.8')
 libarchive_dep = dependency('libarchive', version: '>= 3.4')
 posix_dep = meson.get_compiler('vala').find_library('posix')
@@ -71,7 +71,7 @@ executable('singularity-files',
     dependency('json-glib-1.0'),
     libarchive_dep,
     posix_dep,
-    dependency('gtk4-wayland'),
+    dependency('sit-1-wayland'),
   ],
   install: true
 )

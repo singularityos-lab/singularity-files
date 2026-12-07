@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Accounts;
 
 namespace Singularity.Apps.Files {
@@ -637,7 +637,7 @@ namespace Singularity.Apps.Files {
         private bool on_key_pressed(uint keyval, uint keycode, Gdk.ModifierType state) {
             if (!active) return false;
             var focus = window.get_focus();
-            if (focus is Gtk.Editable || focus is Gtk.Text) return false;
+            if (focus is Sit.Editable || focus is Sit.Text) return false;
             bool ctrl = (state & Gdk.ModifierType.CONTROL_MASK) != 0;
             bool shift = (state & Gdk.ModifierType.SHIFT_MASK) != 0;
             if (keyval == Gdk.Key.F5) {
@@ -713,7 +713,7 @@ namespace Singularity.Apps.Files {
 
         private void choose_upload() {
             if (drive == null) return;
-            var dialog = new Gtk.FileDialog();
+            var dialog = new Sit.FileDialog();
             dialog.title = _("Upload to %s").printf(current_folder().name);
             dialog.accept_label = _("Upload");
             dialog.open_multiple.begin(window, null, (obj, res) => {
@@ -723,7 +723,7 @@ namespace Singularity.Apps.Files {
                     for (uint i = 0; i < model.get_n_items(); i++) files.add((File) model.get_item(i));
                     upload_files.begin(files);
                 } catch (Error e) {
-                    if (!(e is Gtk.DialogError.DISMISSED) && !(e is Gtk.DialogError.CANCELLED)) {
+                    if (!(e is Sit.DialogError.DISMISSED) && !(e is Sit.DialogError.CANCELLED)) {
                         warning("Upload dialog: %s", e.message);
                     }
                 }
@@ -760,7 +760,7 @@ namespace Singularity.Apps.Files {
         private void save_copy(CloudEntry entry) {
             if (drive == null) return;
             var target_drive = drive;
-            var dialog = new Gtk.FileDialog();
+            var dialog = new Sit.FileDialog();
             dialog.title = _("Save a Copy");
             dialog.initial_name = entry.name;
             string? downloads = Environment.get_user_special_dir(UserDirectory.DOWNLOAD);
@@ -771,7 +771,7 @@ namespace Singularity.Apps.Files {
                     var dest = dialog.save.end(res);
                     if (dest != null) download_copy.begin(target_drive, entry, dest);
                 } catch (Error e) {
-                    if (!(e is Gtk.DialogError.DISMISSED) && !(e is Gtk.DialogError.CANCELLED)) {
+                    if (!(e is Sit.DialogError.DISMISSED) && !(e is Sit.DialogError.CANCELLED)) {
                         warning("Save dialog: %s", e.message);
                     }
                 }

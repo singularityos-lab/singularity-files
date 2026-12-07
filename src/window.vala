@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity;
 using Singularity.Widgets;
@@ -13,7 +13,7 @@ namespace Singularity.Apps {
         [GtkChild] public unowned ScrolledWindow sidebar_scroll;
         [GtkChild] public unowned Box            places_box;
 
-        public FilesWindow(Gtk.Application app) {
+        public FilesWindow(Sit.Application app) {
             Object(application: app);
         }
     }

@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Singularity;
 using Singularity.Widgets;
@@ -10,10 +10,10 @@ namespace Singularity.Apps {
 
     public class FilesApp : Singularity.Application, Singularity.Migration.Migratable, Singularity.Startup.Bootable {
         private Files.FileOpsManager? _ops = null;
-        private Gtk.Revealer? _ops_banner = null;
-        private Gtk.ProgressBar? _ops_progress_bar = null;
-        private Gtk.Label? _ops_label = null;
-        private Gtk.Button? _ops_cancel_btn = null;
+        private Sit.Revealer? _ops_banner = null;
+        private Sit.ProgressBar? _ops_progress_bar = null;
+        private Sit.Label? _ops_label = null;
+        private Sit.Button? _ops_cancel_btn = null;
 
         private File current_folder;
         private GLib.ListStore file_store;
@@ -68,7 +68,7 @@ namespace Singularity.Apps {
         private Gee.HashMap<string, Button> _place_buttons = new Gee.HashMap<string, Button>();
         private Gee.ArrayList<string> _bookmark_keys = new Gee.ArrayList<string>();
         private Button? _disks_sidebar_btn = null;
-        private Gtk.Label? _file_count_lbl = null;
+        private Sit.Label? _file_count_lbl = null;
         private Box? _bookmarks_section = null;
         private Box? _devices_section = null;
         private Box? _picker_devices_section = null;
@@ -283,7 +283,7 @@ namespace Singularity.Apps {
             activate();
         }
 
-        private void share_folder_live(File folder, bool read_only, Gtk.Widget anchor) {
+        private void share_folder_live(File folder, bool read_only, Sit.Widget anchor) {
             var shared = Singularity.Collab.SharedFolder.host(folder, read_only);
             shared.invite(anchor, (person) => {
                 show_toast(_("Sharing %s with %s").printf(folder.get_basename(), person.name));
@@ -657,7 +657,7 @@ namespace Singularity.Apps {
 
         private void share_files(File[] files) {
             if (files.length == 0) return;
-            Gtk.Window? parent = active_window != null && active_window.get_mapped() ? active_window : null;
+            Sit.Window? parent = active_window != null && active_window.get_mapped() ? active_window : null;
             Singularity.Share.present(parent, new Singularity.ShareContent.for_files(files), this);
         }
 
@@ -689,7 +689,7 @@ namespace Singularity.Apps {
         public async void restore_model(Variant model) throws Error {
         }
 
-        public string window_kind(Gtk.Window w) {
+        public string window_kind(Sit.Window w) {
             return (w is FilesWindow && w == active_window) ? "files" : "";
         }
 
@@ -705,11 +705,11 @@ namespace Singularity.Apps {
             }
         }
 
-        public void release_window(Gtk.Window w) {
+        public void release_window(Sit.Window w) {
             if (window_kind(w) != "") stop_watching();
         }
 
-        public Variant save_window(Gtk.Window w) {
+        public Variant save_window(Sit.Window w) {
             var history = new VariantBuilder(new VariantType("as"));
             foreach (var f in nav_history) history.add("s", Singularity.Migration.portable_path(f));
             string location;
@@ -726,7 +726,7 @@ namespace Singularity.Apps {
             return d.end();
         }
 
-        public async Gtk.Window? rebuild_window(string kind, Variant data) throws Error {
+        public async Sit.Window? rebuild_window(string kind, Variant data) throws Error {
             if (kind != "files" || picker_mode) return null;
             var d = new VariantDict(data);
             string location = (d.lookup_value("location", VariantType.STRING) ?? new Variant.string("~")).get_string();
@@ -1067,13 +1067,13 @@ namespace Singularity.Apps {
 """;
 
         private void load_files_css() {
-            var provider = new Gtk.CssProvider();
+            var provider = new Sit.CssProvider();
             provider.load_from_data(FILES_CSS.data);
             var display = Gdk.Display.get_default();
             if (display != null)
-                Gtk.StyleContext.add_provider_for_display(
+                Sit.StyleContext.add_provider_for_display(
                     display, provider,
-                    Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+                    Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
 
         protected override void shutdown() {
@@ -1166,14 +1166,14 @@ namespace Singularity.Apps {
 
             FilesWindow? files_win = null;
             Singularity.Widgets.Window window;
-            Gtk.Builder? builder = null;
+            Sit.Builder? builder = null;
 
             if (!picker_mode) {
                 files_win = new FilesWindow(this);
                 window = files_win;
             } else {
                 window = new Singularity.Widgets.Window(this);
-                builder = new Gtk.Builder.from_resource("/dev/sinty/files/ui/picker.ui");
+                builder = new Sit.Builder.from_resource("/dev/sinty/files/ui/picker.ui");
             }
 
             active_window = window;
@@ -1277,7 +1277,7 @@ namespace Singularity.Apps {
             var path_bubble = new Box(Orientation.HORIZONTAL, 0);
             path_bubble.add_css_class("files-path-bubble");
             path_bubble.hexpand = false;
-            path_bubble.overflow = Gtk.Overflow.HIDDEN;
+            path_bubble.overflow = Sit.Overflow.HIDDEN;
             path_bubble.append(path_bar_stack);
             window.add_bubble_widget(path_bubble);
 
@@ -1317,8 +1317,8 @@ namespace Singularity.Apps {
             path_completion_popover = new Popover();
             path_completion_popover.set_parent(path_bar_stack);
             path_completion_popover.has_arrow = false;
-            path_completion_popover.position = Gtk.PositionType.BOTTOM;
-            path_completion_popover.halign = Gtk.Align.FILL;
+            path_completion_popover.position = Sit.PositionType.BOTTOM;
+            path_completion_popover.halign = Sit.Align.FILL;
             path_completion_popover.width_request = 380;
             var comp_scroll = new ScrolledWindow();
             comp_scroll.hscrollbar_policy = PolicyType.NEVER;
@@ -1440,7 +1440,7 @@ namespace Singularity.Apps {
                 DriveHealthMonitor.get_default().changed.connect(() => rebuild_devices_section());
 
                 // Drag-to-bookmark: drop a folder URI onto the sidebar
-                var drop = new Gtk.DropTarget(GLib.Type.INVALID, Gdk.DragAction.COPY);
+                var drop = new Sit.DropTarget(GLib.Type.INVALID, Gdk.DragAction.COPY);
                 drop.set_gtypes({ typeof(string) });
                 drop.drop.connect((target, value, x, y) => {
                     string uri = value.get_string();
@@ -1598,7 +1598,7 @@ namespace Singularity.Apps {
             var win_key = new EventControllerKey();
             win_key.set_propagation_phase(PropagationPhase.CAPTURE);
             win_key.key_pressed.connect(on_key_pressed);
-            ((Gtk.Widget)window).add_controller(win_key);
+            ((Sit.Widget)window).add_controller(win_key);
 
             GLib.File start_folder;
             if (_startup_folder != null) {
@@ -1641,7 +1641,7 @@ namespace Singularity.Apps {
 
             if (picker_mode) {
                 var esc_ctrl = new EventControllerKey();
-                esc_ctrl.propagation_phase = Gtk.PropagationPhase.CAPTURE;
+                esc_ctrl.propagation_phase = Sit.PropagationPhase.CAPTURE;
                 esc_ctrl.key_pressed.connect((kv, kc, mstate) => {
                     if (kv == Gdk.Key.Escape) {
                         if (path_bar_stack != null &&
@@ -1656,7 +1656,7 @@ namespace Singularity.Apps {
                     }
                     return false;
                 });
-                ((Gtk.Widget)window).add_controller(esc_ctrl);
+                ((Sit.Widget)window).add_controller(esc_ctrl);
             }
 
             window.present();
@@ -1856,23 +1856,23 @@ namespace Singularity.Apps {
             // still applied by sort_files() (it keeps folders first and honours
             // the saved sort settings), so here we just map the clicked column
             // and direction onto the sort settings and re-sort.
-            col_name.set_sorter(new Gtk.CustomSorter((a, b) =>
+            col_name.set_sorter(new Sit.CustomSorter((a, b) =>
                 ((FileItem) a).name.collate(((FileItem) b).name)));
-            col_size.set_sorter(new Gtk.CustomSorter((a, b) => {
+            col_size.set_sorter(new Sit.CustomSorter((a, b) => {
                 int64 sa = ((FileItem) a).info.get_size();
                 int64 sb = ((FileItem) b).info.get_size();
                 return sa < sb ? -1 : (sa > sb ? 1 : 0);
             }));
-            col_type.set_sorter(new Gtk.CustomSorter((a, b) =>
+            col_type.set_sorter(new Sit.CustomSorter((a, b) =>
                 (((FileItem) a).info.get_content_type() ?? "").collate(
                  ((FileItem) b).info.get_content_type() ?? "")));
-            col_modified.set_sorter(new Gtk.CustomSorter((a, b) => {
+            col_modified.set_sorter(new Sit.CustomSorter((a, b) => {
                 var da = ((FileItem) a).info.get_modification_date_time();
                 var db = ((FileItem) b).info.get_modification_date_time();
                 if (da == null || db == null) return 0;
                 return da.compare(db);
             }));
-            var col_sorter = file_view.sorter as Gtk.ColumnViewSorter;
+            var col_sorter = file_view.sorter as Sit.ColumnViewSorter;
             if (col_sorter != null) {
                 col_sorter.changed.connect(() => {
                     var pcol = col_sorter.get_primary_sort_column();
@@ -1881,7 +1881,7 @@ namespace Singularity.Apps {
                     if (pcol == col_size) method = "size";
                     else if (pcol == col_type) method = "type";
                     else if (pcol == col_modified) method = "date";
-                    bool asc = col_sorter.get_primary_sort_order() == Gtk.SortType.ASCENDING;
+                    bool asc = col_sorter.get_primary_sort_order() == Sit.SortType.ASCENDING;
                     settings.set_string("sort-method", method);
                     settings.set_string("sort-order", asc ? "ascending" : "descending");
                     sort_files();
@@ -2293,7 +2293,7 @@ namespace Singularity.Apps {
             // before the entry sees them.
             if (!ctrl) {
                 var focusw = active_window != null ? active_window.get_focus() : null;
-                if (focusw is Gtk.Editable || focusw is Gtk.Text) {
+                if (focusw is Sit.Editable || focusw is Sit.Text) {
                     unichar uc = Gdk.keyval_to_unicode(keyval);
                     if (keyval == Gdk.Key.space || uc > 0x20) return false;
                 }
@@ -2585,10 +2585,10 @@ namespace Singularity.Apps {
         }
 
         // ── Operations banner ─────────────────────────────────────────────────
-        private Gtk.Widget build_content_with_ops_banner(Gtk.Widget content) {
+        private Sit.Widget build_content_with_ops_banner(Sit.Widget content) {
             ensure_ops_manager();
 
-            var outer = new Gtk.Box(Orientation.VERTICAL, 0);
+            var outer = new Sit.Box(Orientation.VERTICAL, 0);
             content.hexpand = true;
             content.vexpand = true;
 
@@ -2619,9 +2619,9 @@ namespace Singularity.Apps {
 
             // The file-count label snaps to the opposite corner on hover
             // so the pointer never covers it.
-            var count_overlay = new Gtk.Overlay();
+            var count_overlay = new Sit.Overlay();
             count_overlay.set_child(content);
-            _file_count_lbl = new Gtk.Label("");
+            _file_count_lbl = new Sit.Label("");
             _file_count_lbl.add_css_class("dim-label");
             _file_count_lbl.add_css_class("caption");
             _file_count_lbl.add_css_class("files-count-overlay");
@@ -2633,7 +2633,7 @@ namespace Singularity.Apps {
             _file_count_lbl.can_target = false;
             count_overlay.add_overlay(_file_count_lbl);
 
-            var motion = new Gtk.EventControllerMotion();
+            var motion = new Sit.EventControllerMotion();
             motion.motion.connect((x, y) => {
                 int w = count_overlay.get_width();
                 int h = count_overlay.get_height();
@@ -2648,37 +2648,37 @@ namespace Singularity.Apps {
             outer.append(_archive_banner);
             outer.append(_system_banner);
 
-            _ops_banner = new Gtk.Revealer();
-            _ops_banner.transition_type = Gtk.RevealerTransitionType.SLIDE_UP;
+            _ops_banner = new Sit.Revealer();
+            _ops_banner.transition_type = Sit.RevealerTransitionType.SLIDE_UP;
             _ops_banner.transition_duration = 180;
             _ops_banner.reveal_child = false;
 
-            var bar = new Gtk.Box(Orientation.HORIZONTAL, 10);
+            var bar = new Sit.Box(Orientation.HORIZONTAL, 10);
             bar.add_css_class("files-ops-banner");
             bar.margin_start = 12;
             bar.margin_end = 12;
             bar.margin_top = 6;
             bar.margin_bottom = 6;
 
-            var icon = new Gtk.Image.from_icon_name("emblem-synchronizing-symbolic");
+            var icon = new Sit.Image.from_icon_name("emblem-synchronizing-symbolic");
             icon.pixel_size = 18;
             bar.append(icon);
 
-            _ops_label = new Gtk.Label("");
+            _ops_label = new Sit.Label("");
             _ops_label.halign = Align.START;
             _ops_label.hexpand = false;
             _ops_label.ellipsize = Pango.EllipsizeMode.MIDDLE;
             _ops_label.max_width_chars = 40;
             bar.append(_ops_label);
 
-            _ops_progress_bar = new Gtk.ProgressBar();
+            _ops_progress_bar = new Sit.ProgressBar();
             _ops_progress_bar.hexpand = true;
             _ops_progress_bar.valign = Align.CENTER;
             _ops_progress_bar.add_css_class("files-ops-progress");
             bar.append(_ops_progress_bar);
             if (_ops != null) _ops.progress_widget = _ops_progress_bar;
 
-            _ops_cancel_btn = new Gtk.Button.from_icon_name("process-stop-symbolic");
+            _ops_cancel_btn = new Sit.Button.from_icon_name("process-stop-symbolic");
             _ops_cancel_btn.add_css_class("flat");
             _ops_cancel_btn.tooltip_text = _("Cancel all operations");
             _ops_cancel_btn.clicked.connect(() => {
@@ -2767,7 +2767,7 @@ namespace Singularity.Apps {
         private void show_new_folder_dialog() {
             if (current_folder == null) return;
             var folder = current_folder;
-            var dialog = new Files.NewFolderDialog((Gtk.Application) this, (Gtk.Window) file_view.get_root(), folder);
+            var dialog = new Files.NewFolderDialog((Sit.Application) this, (Sit.Window) file_view.get_root(), folder);
             dialog.created.connect((f) => reveal_new_item.begin(folder, f, false));
             dialog.open_dialog();
         }
@@ -3586,9 +3586,9 @@ namespace Singularity.Apps {
         }
 
         private void show_rename_dialog(FileItem item) {
-            var dialog = new Singularity.Widgets.AppDialog((Gtk.Application) this, true);
+            var dialog = new Singularity.Widgets.AppDialog((Sit.Application) this, true);
             dialog.set_title(item.is_folder ? _("Rename Folder") : _("Rename File"));
-            dialog.transient_for = (Gtk.Window) file_view.get_root();
+            dialog.transient_for = (Sit.Window) file_view.get_root();
             dialog.set_default_size(440, -1);
             dialog.resizable = false;
             var parent = item.file.get_parent();
@@ -3908,9 +3908,9 @@ namespace Singularity.Apps {
 
         private void rebuild_bookmarks_section() {
             if (_bookmarks_section == null) return;
-            Gtk.Widget? child = _bookmarks_section.get_first_child();
+            Sit.Widget? child = _bookmarks_section.get_first_child();
             while (child != null) {
-                Gtk.Widget? next = child.get_next_sibling();
+                Sit.Widget? next = child.get_next_sibling();
                 _bookmarks_section.remove(child);
                 child = next;
             }
@@ -3971,9 +3971,9 @@ namespace Singularity.Apps {
 
         private void rebuild_devices_section() {
             if (_devices_section == null) return;
-            Gtk.Widget? child = _devices_section.get_first_child();
+            Sit.Widget? child = _devices_section.get_first_child();
             while (child != null) {
-                Gtk.Widget? next = child.get_next_sibling();
+                Sit.Widget? next = child.get_next_sibling();
                 _devices_section.remove(child);
                 child = next;
             }
@@ -4042,9 +4042,9 @@ namespace Singularity.Apps {
 
         private void rebuild_picker_devices_section() {
             if (_picker_devices_section == null) return;
-            Gtk.Widget? child = _picker_devices_section.get_first_child();
+            Sit.Widget? child = _picker_devices_section.get_first_child();
             while (child != null) {
-                Gtk.Widget? next = child.get_next_sibling();
+                Sit.Widget? next = child.get_next_sibling();
                 _picker_devices_section.remove(child);
                 child = next;
             }
@@ -4155,7 +4155,7 @@ namespace Singularity.Apps {
         }
 
         private void show_connect_to_server_dialog() {
-            var dialog = new ConnectToServerDialog((Gtk.Application)this);
+            var dialog = new ConnectToServerDialog((Sit.Application)this);
             if (active_window != null) dialog.transient_for = active_window;
             dialog.present();
             dialog.connect_requested.connect((uri) => {
@@ -5240,7 +5240,7 @@ namespace Singularity.Apps {
         private string icon_name_from_gicon(GLib.Icon? gi, string fallback) {
             if (gi is GLib.ThemedIcon) {
                 var names = ((GLib.ThemedIcon) gi).get_names();
-                var theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default());
+                var theme = Sit.IconTheme.get_for_display(Gdk.Display.get_default());
                 foreach (var n in names) {
                     if (!n.has_suffix("-symbolic") && theme.has_icon(n)) return n;
                 }
@@ -5326,7 +5326,7 @@ namespace Singularity.Apps {
         }
 
         private void mount_volume_and_navigate(GLib.Volume vol) {
-            var op = new Gtk.MountOperation(active_window);
+            var op = new Sit.MountOperation(active_window);
             vol.mount.begin(GLib.MountMountFlags.NONE, op, null, (obj, res) => {
                 try {
                     vol.mount.end(res);
@@ -5832,9 +5832,9 @@ namespace Singularity.Apps {
                 type = info.get_content_type() ?? "Unknown";
                 size_str = format_size(info.get_size());
             }
-            var dialog = new Singularity.Widgets.AppDialog((Gtk.Application)this, false);
+            var dialog = new Singularity.Widgets.AppDialog((Sit.Application)this, false);
             dialog.title = _("Properties");
-            dialog.transient_for = (Gtk.Window)file_view.get_root();
+            dialog.transient_for = (Sit.Window)file_view.get_root();
             dialog.set_default_size(400, 450);
             var box = new Box(Orientation.VERTICAL, 18);
             box.margin_top = 32;

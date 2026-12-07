@@ -25,7 +25,7 @@ namespace Singularity.Apps.Files {
         }
 
         private ThumbnailTheme() {
-            var settings = Gtk.Settings.get_default();
+            var settings = Sit.Settings.get_default();
             if (settings == null) return;
             dark = settings.gtk_application_prefer_dark_theme;
             settings.notify["gtk-application-prefer-dark-theme"].connect(() => {
@@ -84,7 +84,7 @@ namespace Singularity.Apps.Files {
         }
 
         public void snapshot(Gdk.Snapshot gdk_snapshot, double width, double height) {
-            var snapshot = (Gtk.Snapshot) gdk_snapshot;
+            var snapshot = (Sit.Snapshot) gdk_snapshot;
             bool dark = ThumbnailTheme.get_default().dark;
             double aspect = picture_aspect();
 
@@ -162,7 +162,7 @@ namespace Singularity.Apps.Files {
                         : Gdk.RGBA() { red = 0.14f, green = 0.14f, blue = 0.15f, alpha = 1 };
         }
 
-        private void draw_picture(Gtk.Snapshot snapshot, Graphene.Rect area) {
+        private void draw_picture(Sit.Snapshot snapshot, Graphene.Rect area) {
             double source = picture.get_intrinsic_aspect_ratio();
             if (source <= 0) source = area.get_width() / area.get_height();
             double w = area.get_width();
@@ -181,7 +181,7 @@ namespace Singularity.Apps.Files {
             snapshot.pop();
         }
 
-        private void draw_perforations(Gtk.Snapshot snapshot, double width, double band, double y, bool dark) {
+        private void draw_perforations(Sit.Snapshot snapshot, double width, double band, double y, bool dark) {
             if (band < 2) return;
             double hole_h = double.max(1.0, band * 0.44);
             double hole_w = hole_h * 1.35;
@@ -204,7 +204,7 @@ namespace Singularity.Apps.Files {
             }
         }
 
-        private void draw_play_mark(Gtk.Snapshot snapshot, Graphene.Rect photo) {
+        private void draw_play_mark(Sit.Snapshot snapshot, Graphene.Rect photo) {
             double r = double.min(photo.get_height() * 0.16, 11.0);
             double cx = photo.get_x() + photo.get_width() - r - r * 0.45;
             double cy = photo.get_y() + photo.get_height() - r - r * 0.45;

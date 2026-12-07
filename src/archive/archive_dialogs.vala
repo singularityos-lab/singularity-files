@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Apps.Files.Archives {
@@ -29,7 +29,7 @@ namespace Singularity.Apps.Files.Archives {
         private ChoiceButton part_drop;
         private Button create_btn;
 
-        public CreateArchiveDialog(Gtk.Application app, Gtk.Window? parent, GLib.File folder, string[] sources, string default_name) {
+        public CreateArchiveDialog(Sit.Application app, Sit.Window? parent, GLib.File folder, string[] sources, string default_name) {
             base(app, true);
             this.folder = folder;
             this.sources = sources;
@@ -232,7 +232,7 @@ namespace Singularity.Apps.Files.Archives {
         private PasswordRow password_row;
         private bool done = false;
 
-        public ArchivePasswordDialog(Gtk.Application app, Gtk.Window? parent, string archive_name, bool retry) {
+        public ArchivePasswordDialog(Sit.Application app, Sit.Window? parent, string archive_name, bool retry) {
             base(app, true);
             set_title(_("Password Required"));
             if (parent != null) transient_for = parent;
