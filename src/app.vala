@@ -2291,11 +2291,17 @@ namespace Singularity.Apps {
             // let plain typing through instead of consuming it here. This
             // capture-phase handler otherwise swallows Space and printable keys
             // before the entry sees them.
-            if (!ctrl) {
-                var focusw = active_window != null ? active_window.get_focus() : null;
-                if (focusw is Gtk.Editable || focusw is Gtk.Text) {
+            // The same goes for the clipboard and select-all shortcuts: in a
+            // text entry (inline rename, path bar, search) they act on the
+            // text, not on the file selection.
+            var focusw = active_window != null ? active_window.get_focus() : null;
+            if (focusw is Gtk.Editable || focusw is Gtk.Text) {
+                if (!ctrl) {
                     unichar uc = Gdk.keyval_to_unicode(keyval);
                     if (keyval == Gdk.Key.space || uc > 0x20) return false;
+                } else if (keyval == Gdk.Key.a || keyval == Gdk.Key.c || keyval == Gdk.Key.x ||
+                           keyval == Gdk.Key.v || keyval == Gdk.Key.k) {
+                    return false;
                 }
             }
 
