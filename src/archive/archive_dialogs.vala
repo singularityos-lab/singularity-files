@@ -90,7 +90,7 @@ namespace Singularity.Apps.Files.Archives {
             foreach (var k in kinds) names += k.label();
             format_drop = new ChoiceButton.from_strings(names);
             format_drop.valign = Align.CENTER;
-            var format_row = new ActionRow(_("Type"), _("ZIP opens everywhere, 7z is smaller"));
+            var format_row = new ActionRow(_("Type"), _("ZIP opens anywhere, 7z is smaller"));
             format_row.add_suffix(format_drop);
             format_group.add_row(format_row);
             level_drop = new ChoiceButton.from_strings({ "" });
@@ -100,7 +100,7 @@ namespace Singularity.Apps.Files.Archives {
             format_group.add_row(level_row);
             part_drop = new ChoiceButton.from_strings({ _("Off"), _("100 MB"), _("700 MB"), _("1 GB"), _("4 GB") });
             part_drop.valign = Align.CENTER;
-            var part_row = new ActionRow(_("Split into Parts"), _("Parts end in .001, .002 and open together"));
+            var part_row = new ActionRow(_("Split into Parts"), _("Parts named .001, .002 and so on"));
             part_row.add_suffix(part_drop);
             format_group.add_row(part_row);
             body.append(format_group);
@@ -188,18 +188,18 @@ namespace Singularity.Apps.Files.Archives {
             string? problem = null;
             bool warn_only = false;
             if (name == "") {
-                problem = _("Enter a name for the archive.");
+                problem = _("Enter an archive name.");
             } else if (name.contains("/")) {
-                problem = _("The name cannot contain \"/\".");
+                problem = _("Names cannot contain \"/\".");
             } else if (FileUtils.test(target_path(), FileTest.EXISTS)) {
                 problem = _("An item with this name already exists.");
             } else if (protect_group.visible && password_row.text != confirm_row.text) {
-                problem = _("The passwords do not match.");
+                problem = _("The passwords differ.");
                 warn_only = confirm_row.text == "";
             }
             if (problem == null) {
                 message_label.label = protect_group.visible && password_row.text != ""
-                    ? _("Encrypted with AES-256, file names stay visible")
+                    ? _("AES-256, file names stay visible")
                     : _("Saved as %s").printf(Path.get_basename(target_path()));
                 message_icon.icon_name = protect_group.visible && password_row.text != "" ? "channel-secure-symbolic" : "emblem-ok-symbolic";
                 message_label.remove_css_class("error");
@@ -258,8 +258,8 @@ namespace Singularity.Apps.Files.Archives {
             headline.add_css_class("title-4");
             text.append(headline);
             var sub = new Label(retry
-                ? _("That password is not correct. Try again.")
-                : _("Enter the password to extract its contents."));
+                ? _("Wrong password.")
+                : "");
             sub.xalign = 0;
             sub.wrap = true;
             if (retry) sub.add_css_class("error");

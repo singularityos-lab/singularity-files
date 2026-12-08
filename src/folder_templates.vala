@@ -136,7 +136,7 @@ namespace Singularity.Apps.Files {
         }
 
         public static FolderTemplate empty_template() {
-            return new FolderTemplate("empty", _("Empty Folder"), _("A plain folder with nothing inside"),
+            return new FolderTemplate("empty", _("Empty Folder"), "",
                 "folder", null, null);
         }
 
@@ -312,7 +312,7 @@ namespace Singularity.Apps.Files {
 
         public static File save_folder(File folder, File templates, bool with_files) throws Error {
             if (templates.equal(folder) || templates.has_prefix(folder))
-                throw new IOError.INVALID_ARGUMENT(_("A folder that contains Templates cannot be saved as a template"));
+                throw new IOError.INVALID_ARGUMENT(_("A folder containing Templates can't be a template"));
             make_dirs(templates);
             string n = FolderNames.unique(folder.get_basename(), (x) => FolderNames.lookup_in(templates, x));
             var dest = templates.get_child(n);

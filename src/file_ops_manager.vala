@@ -559,7 +559,7 @@ namespace Singularity.Apps.Files {
             bool merging = false;
             if (info.get_file_type() == FileType.DIRECTORY && (dst.equal(src) || dst.has_prefix(src))) {
                 if (op.is_move && dst.equal(src)) return;
-                if (!dst.equal(src)) throw new IOError.INVALID_ARGUMENT(_("A folder cannot be copied into itself."));
+                if (!dst.equal(src)) throw new IOError.INVALID_ARGUMENT(_("Can't copy a folder into itself."));
             }
             if (src.equal(dst)) {
                 if (op.is_move) return;

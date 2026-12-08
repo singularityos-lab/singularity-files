@@ -21,7 +21,7 @@ namespace Singularity.Apps {
             box.margin_start = 24;
             box.margin_end = 24;
 
-            var desc_lbl = new Sit.Label(_("Enter an address such as sftp://user@host"));
+            var desc_lbl = new Sit.Label(_("For example sftp://user@host"));
             desc_lbl.wrap = true;
             desc_lbl.xalign = 0f;
             desc_lbl.add_css_class("dim-label");

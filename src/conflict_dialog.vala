@@ -25,7 +25,7 @@ namespace Singularity.Apps.Files {
             box.margin_end = 22;
 
             var headline = new Label (folders
-                ? _("\"%s\" is already in \"%s\". Merge the two folders or choose what to do.").printf (name, folder_name (request.target))
+                ? _("\"%s\" is already in \"%s\".").printf (name, folder_name (request.target))
                 : _("\"%s\" is already in \"%s\".").printf (name, folder_name (request.target)));
             headline.wrap = true;
             headline.xalign = 0;
@@ -48,7 +48,7 @@ namespace Singularity.Apps.Files {
             box.append (cards);
 
             if (!folders && src_size == dst_size && same_content (request.source, request.target, src_size)) {
-                var same = new Label (_("The two files are identical."));
+                var same = new Label (_("Identical files."));
                 same.wrap = true;
                 same.xalign = 0;
                 same.add_css_class ("dim-label");
@@ -90,13 +90,13 @@ namespace Singularity.Apps.Files {
             actions.append (keep);
             var replace = new Button.with_label (_("Replace"));
             replace.add_css_class (folders ? "flat" : "destructive-action");
-            replace.tooltip_text = _("The existing item is moved to the Trash");
+            replace.tooltip_text = _("Moves the existing item to the Trash");
             replace.clicked.connect (() => respond (ConflictChoice.REPLACE));
             actions.append (replace);
             if (folders) {
                 var merge = new Button.with_label (_("Merge"));
                 merge.add_css_class ("suggested-action");
-                merge.tooltip_text = _("Add the contents to the existing folder, asking about files that exist in both");
+                merge.tooltip_text = _("Asks about files present in both");
                 merge.clicked.connect (() => respond (ConflictChoice.MERGE));
                 actions.append (merge);
                 merge.grab_focus ();

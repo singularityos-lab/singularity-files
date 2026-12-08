@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Files
-Comment=Access and organize files
+Comment=Browse, open and share files
 Exec=singularity-files %U
 Icon=dev.sinty.files
 Type=Application

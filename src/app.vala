@@ -162,7 +162,7 @@ namespace Singularity.Apps {
                 var none = new Singularity.Widgets.StatusPage();
                 none.icon_name = "system-search";
                 none.title = _("No Matches");
-                none.description = _("Try a different search term.");
+                none.description = "";
                 none.hexpand = true;
                 none.vexpand = true;
                 var clear = new Button.with_label(_("Clear Search"));
@@ -183,38 +183,38 @@ namespace Singularity.Apps {
             if (kind == "trash") {
                 page.app_icon_name = "user-trash-empty";
                 page.title = _("Trash Is Empty");
-                page.subtitle = _("Deleted files stay here until you empty the Trash");
-                page.add_action("user-home", _("Open Home"), _("Go back to your personal folder"), () => go_to_place("home"));
-                page.add_action("document-open-recent", _("Recent Files"), _("The files you opened lately"), () => go_to_place("recent"));
+                page.subtitle = "";
+                page.add_action("user-home", _("Open Home"), "", () => go_to_place("home"));
+                page.add_action("document-open-recent", _("Recent Files"), "", () => go_to_place("recent"));
             } else if (kind == "recent") {
                 page.app_icon_name = "document-open-recent";
                 page.title = _("No Recent Files");
-                page.subtitle = _("Files you open appear here for quick access");
+                page.subtitle = "";
                 if (Environment.get_user_special_dir(UserDirectory.DOCUMENTS) != null) {
-                    page.add_action("folder-documents", _("Open Documents"), _("Browse your documents folder"), () => go_to_place("documents"));
+                    page.add_action("folder-documents", _("Open Documents"), "", () => go_to_place("documents"));
                 }
                 if (Environment.get_user_special_dir(UserDirectory.DOWNLOAD) != null) {
-                    page.add_action("folder-download", _("Open Downloads"), _("Find the files you downloaded"), () => go_to_place("downloads"));
+                    page.add_action("folder-download", _("Open Downloads"), "", () => go_to_place("downloads"));
                 }
-                page.add_action("user-home", _("Open Home"), _("Go back to your personal folder"), () => go_to_place("home"));
+                page.add_action("user-home", _("Open Home"), "", () => go_to_place("home"));
             } else {
                 page.app_icon_name = "folder";
                 page.title = _("This Folder Is Empty");
-                page.subtitle = writable ? _("Drop files here or add something new") : _("There is nothing in this folder");
+                page.subtitle = "";
                 if (writable) {
-                    page.add_action_with_caption("folder", _("New Folder"), _("Create a folder inside this one"),
+                    page.add_action_with_caption("folder", _("New Folder"), "",
                         accelerator_get_label(Gdk.Key.n, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK), () => show_new_folder_dialog());
                 }
                 if (can_paste) {
                     page.add_action_with_caption("edit-paste", _("Paste"),
-                        ngettext("Put the copied item here", "Put the %u copied items here", clipboard_files.length).printf(clipboard_files.length),
+                        ngettext("%u item", "%u items", clipboard_files.length).printf(clipboard_files.length),
                         accelerator_get_label(Gdk.Key.v, Gdk.ModifierType.CONTROL_MASK), () => paste_files());
                 }
                 if (!picker_mode) {
-                    page.add_action("dev.sinty.leafs", _("Open Terminal Here"), _("Start a terminal in this folder"), () => launch_terminal());
+                    page.add_action("dev.sinty.leafs", _("Open Terminal Here"), "", () => launch_terminal());
                 }
                 if (!at_home) {
-                    page.add_action("user-home", _("Go Home"), _("Go back to your personal folder"), () => go_to_place("home"));
+                    page.add_action("user-home", _("Go Home"), "", () => go_to_place("home"));
                 }
             }
             return page;
@@ -679,7 +679,7 @@ namespace Singularity.Apps {
 
         public void prepare_move() throws Singularity.Migration.MigrationError {
             if (_ops != null && _ops.active_count() > 0)
-                throw new Singularity.Migration.MigrationError.UNSUPPORTED(_("Files is still copying or moving files. Move it when they are done."));
+                throw new Singularity.Migration.MigrationError.UNSUPPORTED(_("Files is still copying or moving. Wait until it finishes."));
         }
 
         public Variant save_model() {
@@ -2251,8 +2251,8 @@ namespace Singularity.Apps {
             }
             var notif = new Notification(shared ? _("Shared with the developer shell") : _("Stopped sharing with the developer shell"));
             notif.set_body(shared
-                ? _("The dsh shell can now read and write %s.").printf(path)
-                : _("The dsh shell will no longer access %s.").printf(path));
+                ? _("dsh can read and write %s.").printf(path)
+                : _("dsh no longer has access to %s.").printf(path));
             notif.set_icon(new ThemedIcon("applications-engineering"));
             this.send_notification("ush-dev-share", notif);
         }
@@ -2272,8 +2272,8 @@ namespace Singularity.Apps {
             }
             var notif = new Notification(shared ? _("Shared with Linux") : _("Stopped sharing with Linux"));
             notif.set_body(shared
-                ? _("The ush shell can now read and write %s.").printf(path)
-                : _("The ush shell will no longer access %s.").printf(path));
+                ? _("ush can read and write %s.").printf(path)
+                : _("ush no longer has access to %s.").printf(path));
             notif.set_icon(new ThemedIcon("ush-penguin"));
             this.send_notification("ush-share", notif);
         }
@@ -2602,7 +2602,7 @@ namespace Singularity.Apps {
             _archive_banner.margin_bottom = 6;
 
             _system_banner = new Singularity.Widgets.Banner(
-                _("These are the system's own files. Changing them can stop the computer from starting."),
+                _("System files. Changes here can prevent the computer from starting."),
                 Singularity.Widgets.BannerStyle.WARNING);
             _system_banner.icon_name = "dialog-warning-symbolic";
             _system_banner.button_label = _("Go to Home");
@@ -2831,7 +2831,7 @@ namespace Singularity.Apps {
                     source.copy_async.end(res);
                     reveal_new_item.begin(folder, target, true);
                 } catch (Error e) {
-                    show_toast(_("Could not create %s: %s").printf(name, e.message));
+                    show_toast(_("Couldn't create %s: %s").printf(name, e.message));
                 }
             });
         }
@@ -2840,7 +2840,7 @@ namespace Singularity.Apps {
             var templates = Files.FolderTemplates.user_dir();
             if (templates == null) return;
             var dialog = new ConfirmDialog(this, _("Save as Folder Template"), "folder-templates",
-                _("“%s” will be offered as a template in New Folder. Save only its folders, or its files too?").printf(folder.get_basename()),
+                _("“%s” becomes a New Folder template. Include its files, or folders only?").printf(folder.get_basename()),
                 _("Folders Only"), ConfirmDialog.ActionStyle.SUGGESTED);
             dialog.set_secondary(_("Folders and Files"));
             if (active_window != null) dialog.transient_for = active_window;
@@ -2850,7 +2850,7 @@ namespace Singularity.Apps {
                 run_save_template.begin(folder, templates, with_files, (obj, res) => {
                     string? err = run_save_template.end(res);
                     if (err == null) show_toast(_("Saved “%s” as a folder template").printf(folder.get_basename()));
-                    else show_toast(_("Could not save the template: %s").printf(err));
+                    else show_toast(_("Couldn't save the template: %s").printf(err));
                 });
             });
             dialog.present();
@@ -2960,12 +2960,12 @@ namespace Singularity.Apps {
         }
 
         private string unsafe_text(int count) {
-            return ngettext("%d unsafe item was not extracted", "%d unsafe items were not extracted", count).printf(count);
+            return ngettext("%d unsafe item was not extracted", "Skipped %d unsafe items", count).printf(count);
         }
 
         private void show_archive_error(string name, string? message) {
-            var dlg = new ConfirmDialog.message(this, _("Cannot Open \"%s\"").printf(name), "dialog-error",
-                message ?? _("The archive is damaged or uses a format that is not supported."));
+            var dlg = new ConfirmDialog.message(this, _("Couldn't Open \"%s\"").printf(name), "dialog-error",
+                message ?? _("The archive is damaged or its format is unsupported."));
             dlg.transient_for = active_window;
             dlg.present();
         }
@@ -3107,7 +3107,7 @@ namespace Singularity.Apps {
                 background.finish();
                 return () => {
                     if (listing == null) {
-                        rows[0].label = err ?? _("Cannot read the archive.");
+                        rows[0].label = err ?? _("Couldn't read the archive.");
                         return;
                     }
                     string files = ngettext("%d file", "%d files", listing.files).printf(listing.files);
@@ -4018,7 +4018,7 @@ namespace Singularity.Apps {
                 row.append(img);
                 row.append(new Label(name));
                 btn.set_child(row);
-                btn.clicked.connect(() => show_toast(_("Drop files on %s to send them").printf(name)));
+                btn.clicked.connect(() => show_toast(_("Drop files on %s to send").printf(name)));
                 var drop = new DropTarget(typeof(Gdk.FileList), Gdk.DragAction.COPY);
                 drop.drop.connect((value, x, y) => {
                     var list = (Gdk.FileList) value.get_boxed();
@@ -4030,7 +4030,7 @@ namespace Singularity.Apps {
                             nearby.share_files.end(r);
                             show_toast(ngettext("Sending %d file to %s", "Sending %d files to %s", files.length).printf(files.length, name));
                         } catch (Error e) {
-                            show_toast(_("Could not send to %s: %s").printf(name, e.message));
+                            show_toast(_("Couldn't send to %s: %s").printf(name, e.message));
                         }
                     });
                     return true;
@@ -4511,7 +4511,7 @@ namespace Singularity.Apps {
                 _archive_banner.visible = false;
                 return;
             }
-            _archive_banner.title = _("You are looking inside \"%s\". Its contents are read only until you extract them.").printf(
+            _archive_banner.title = _("Inside \"%s\", read only until extracted.").printf(
                 GLib.Path.get_basename(_archive_views.get(root)));
             _archive_banner.visible = true;
         }

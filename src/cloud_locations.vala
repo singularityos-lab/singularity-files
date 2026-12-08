@@ -68,14 +68,14 @@ namespace Singularity.Apps.Files {
         }
 
         private static string describe(Account account, CloudMount? mount) {
-            if (!account.healthy) return _("%s, sign in again in Settings").printf(account.provider_name);
+            if (!account.healthy) return _("%s, sign-in expired").printf(account.provider_name);
             if (mount == null) return _("%s, not mounted").printf(account.provider_name);
             string state;
             switch (mount.status) {
                 case "offline":
                     state = mount.pending > 0
-                        ? ngettext("Offline, %u change waits to upload", "Offline, %u changes wait to upload", mount.pending).printf(mount.pending)
-                        : _("Offline, files kept on this computer still open");
+                        ? ngettext("Offline, %u change waits to upload", "Offline, %u changes to upload", mount.pending).printf(mount.pending)
+                        : _("Offline, local copies available");
                     break;
                 case "syncing":
                     state = _("Syncing");

@@ -62,7 +62,7 @@ namespace Singularity.Apps.Files.Archives {
         public VolumeStream(string[] paths) throws Error {
             foreach (unowned string p in paths) {
                 int fd = Posix.open(p, Posix.O_RDONLY);
-                if (fd < 0) throw new ArchiveError.FAILED(_("Cannot open \"%s\".").printf(Path.get_basename(p)));
+                if (fd < 0) throw new ArchiveError.FAILED(_("Couldn't open \"%s\".").printf(Path.get_basename(p)));
                 Posix.Stat st;
                 Posix.fstat(fd, out st);
                 fds += fd;
@@ -127,7 +127,7 @@ namespace Singularity.Apps.Files.Archives {
 
         internal static Error failure(string? msg, string fallback) {
             if (unsupported_encryption(msg)) {
-                return new ArchiveError.UNSUPPORTED(_("Files can open password-protected zip archives, but not password-protected 7z or RAR archives yet."));
+                return new ArchiveError.UNSUPPORTED(_("Password-protected 7z and RAR archives are not supported yet."));
             }
             return new ArchiveError.FAILED(msg != null && msg != "" ? msg : fallback);
         }
@@ -142,7 +142,7 @@ namespace Singularity.Apps.Files.Archives {
             if (password != null) r.add_passphrase(password);
             if (callback != null) r.set_passphrase_callback(client, callback);
             string[] parts = ArchiveFormats.volume_paths(path);
-            if (parts.length == 0) throw new ArchiveError.FAILED(_("The archive cannot be found."));
+            if (parts.length == 0) throw new ArchiveError.FAILED(_("Archive not found."));
             int rc;
             if (parts.length == 1) {
                 rc = r.open_filename(parts[0], BLOCK);
@@ -151,7 +151,7 @@ namespace Singularity.Apps.Files.Archives {
                 r.set_seek_callback(VolumeStream.seek_cb);
                 rc = r.open2((void*) volumes, null, VolumeStream.read_cb, VolumeStream.skip_cb, null);
             }
-            if (rc != LA.OK) throw failure(r.error_string(), _("The archive cannot be opened."));
+            if (rc != LA.OK) throw failure(r.error_string(), _("Couldn't open the archive."));
             return r;
         }
 
@@ -431,12 +431,12 @@ namespace Singularity.Apps.Files.Archives {
                             FileUtils.unlink(dest);
                             if (ArchiveReader.unsupported_encryption(msg)) throw ArchiveReader.failure(msg, "");
                             if (info.encrypted || msg.down().contains("passphrase") || msg.down().contains("encrypt")) {
-                                throw new ArchiveError.PASSWORD(msg != "" ? msg : _("The password is not correct."));
+                                throw new ArchiveError.PASSWORD(msg != "" ? msg : _("Wrong password."));
                             }
                             throw new ArchiveError.FAILED(msg != "" ? msg : _("The archive is damaged."));
                         }
                         if (disk.write_data((uint8*) buffer, (size_t) got) < 0) {
-                            throw new ArchiveError.FAILED(disk.error_string() ?? _("Cannot write the extracted file."));
+                            throw new ArchiveError.FAILED(disk.error_string() ?? _("Couldn't write the extracted file."));
                         }
                         done_bytes = r.filter_bytes(-1);
                     }
@@ -578,7 +578,7 @@ namespace Singularity.Apps.Files.Archives {
 
         public void run() throws Error {
             string? format = kind.writer_format();
-            if (format == null) throw new ArchiveError.UNSUPPORTED(_("This format cannot be created."));
+            if (format == null) throw new ArchiveError.UNSUPPORTED(_("Creating this format is unsupported."));
             foreach (unowned string s in sources) total_bytes += walk_size(s);
             var w = new LA.Writer();
             if (w.set_format_by_name(format) != LA.OK) throw new ArchiveError.UNSUPPORTED(w.error_string() ?? format);
@@ -588,7 +588,7 @@ namespace Singularity.Apps.Files.Archives {
             }
             bool encrypt = password != null && password != "";
             if (encrypt && !ArchiveFormats.supports_encryption(kind)) {
-                throw new ArchiveError.UNSUPPORTED(_("This format cannot be protected with a password."));
+                throw new ArchiveError.UNSUPPORTED(_("This format does not support passwords."));
             }
             string opts = ArchiveFormats.options_for(kind, level, encrypt);
             if (opts != "" && w.set_options(opts) < LA.WARN) {
@@ -603,7 +603,7 @@ namespace Singularity.Apps.Files.Archives {
                 outputs.add(output_path);
             }
             if (rc != LA.OK) {
-                string msg = w.error_string() ?? _("Cannot create the archive.");
+                string msg = w.error_string() ?? _("Couldn't create the archive.");
                 cleanup_outputs();
                 throw new ArchiveError.FAILED(msg);
             }
@@ -614,7 +614,7 @@ namespace Singularity.Apps.Files.Archives {
                     add_path(w, s, base_dir, buffer);
                 }
                 if (w.close() != LA.OK || split_failed) {
-                    throw new ArchiveError.FAILED(w.error_string() ?? _("Cannot finish the archive."));
+                    throw new ArchiveError.FAILED(w.error_string() ?? _("Couldn't finish the archive."));
                 }
             } catch (Error e) {
                 w.close();
@@ -675,7 +675,7 @@ namespace Singularity.Apps.Files.Archives {
             e.set_size((int64) st.st_size);
             if (w.write_header(e) < LA.WARN) throw new ArchiveError.FAILED(w.error_string() ?? rel);
             var input = FileStream.open(path, "rb");
-            if (input == null) throw new ArchiveError.FAILED(_("Cannot read \"%s\".").printf(rel));
+            if (input == null) throw new ArchiveError.FAILED(_("Couldn't read \"%s\".").printf(rel));
             while (true) {
                 check_cancel();
                 size_t got = input.read(buffer, 1);

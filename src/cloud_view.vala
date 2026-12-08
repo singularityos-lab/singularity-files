@@ -143,7 +143,7 @@ namespace Singularity.Apps.Files {
                     return;
                 }
                 show_status("singularity-account-generic", _("Online Account Unavailable"),
-                    _("This account was removed or its files were switched off in Settings."), null);
+                    _("The account was removed or its files are off in Settings."), null);
                 update_path_bar();
             });
             Manager.get_default().account_changed.connect((changed) => {
@@ -259,7 +259,7 @@ namespace Singularity.Apps.Files {
             }
             if (drive == null) {
                 show_status("network-error", _("Could Not Open This Account"),
-                    _("This online account has no file storage that Files can open."), null);
+                    _("This account has no file storage."), null);
                 return;
             }
             blocked = false;
@@ -313,7 +313,7 @@ namespace Singularity.Apps.Files {
         private void show_empty() {
             var upload = pill(_("Upload…"), true);
             upload.clicked.connect(choose_upload);
-            show_status("folder", _("This Folder Is Empty"), _("Drop files here or upload something new"), upload);
+            show_status("folder", _("This Folder Is Empty"), "", upload);
         }
 
         private void show_reauth() {
@@ -322,7 +322,7 @@ namespace Singularity.Apps.Files {
             var open = pill(_("Open Settings"), true);
             open.clicked.connect(open_account_settings);
             show_status(account.icon_name, _("Sign In Again"),
-                _("%s needs you to sign in again in Settings before its files can be shown.").printf(account.display_name), open);
+                _("Sign in to %s again in Settings.").printf(account.display_name), open);
         }
 
         private void show_error(Error e) {
@@ -345,7 +345,7 @@ namespace Singularity.Apps.Files {
                 : (e is AccountsError.NOT_FOUND) ? _("Folder Not Found")
                 : _("Could Not Open This Folder");
             string description = (e is AccountsError.NOT_FOUND)
-                ? _("It was moved or deleted on the server.")
+                ? _("Moved or deleted on the server.")
                 : e.message;
             show_status("network-error", title, description, buttons);
         }
@@ -629,7 +629,7 @@ namespace Singularity.Apps.Files {
                 var file = yield CloudFile.download(drive, entry, cancellable);
                 open_file(file.local);
             } catch (Error e) {
-                report(_("Could not open %s").printf(entry.name), e);
+                report(_("Couldn't open %s").printf(entry.name), e);
             }
             set_busy(false);
         }
@@ -740,14 +740,14 @@ namespace Singularity.Apps.Files {
             set_busy(true);
             foreach (var file in files) {
                 if (file.get_path() == null || file.query_file_type(FileQueryInfoFlags.NONE) != FileType.REGULAR) {
-                    toast(_("Only files can be uploaded, %s was skipped").printf(file.get_basename()));
+                    toast(_("Skipped %s, only files upload").printf(file.get_basename()));
                     continue;
                 }
                 try {
                     yield target_drive.upload(folder_id, file.get_basename(), file, cancellable);
                     done++;
                 } catch (Error e) {
-                    report(_("Could not upload %s").printf(file.get_basename()), e);
+                    report(_("Couldn't upload %s").printf(file.get_basename()), e);
                 }
             }
             set_busy(false);
@@ -784,7 +784,7 @@ namespace Singularity.Apps.Files {
                 yield target_drive.download(entry, dest, cancellable);
                 toast(_("Saved a copy of %s").printf(entry.name));
             } catch (Error e) {
-                report(_("Could not save %s").printf(entry.name), e);
+                report(_("Couldn't save %s").printf(entry.name), e);
             }
             set_busy(false);
         }
@@ -848,7 +848,7 @@ namespace Singularity.Apps.Files {
                 yield target_drive.create_folder(folder_id, name, cancellable);
                 if (gen == generation && drive == target_drive) reload();
             } catch (Error e) {
-                report(_("Could not create %s").printf(name), e);
+                report(_("Couldn't create %s").printf(name), e);
             }
             set_busy(false);
         }
@@ -876,7 +876,7 @@ namespace Singularity.Apps.Files {
                 yield target_drive.rename(entry, server_name, cancellable);
                 if (gen == generation && drive == target_drive) reload();
             } catch (Error e) {
-                report(_("Could not rename %s").printf(entry.name), e);
+                report(_("Couldn't rename %s").printf(entry.name), e);
             }
             set_busy(false);
         }
@@ -886,9 +886,9 @@ namespace Singularity.Apps.Files {
             string title = entries.size == 1
                 ? _("Delete %s?").printf(entries[0].name)
                 : ngettext("Delete %d Item?", "Delete %d Items?", entries.size).printf(entries.size);
-            string description = _("This deletes it from %s on the server. It cannot be undone.").printf(account.display_name);
+            string description = _("Deletes it from %s permanently.").printf(account.display_name);
             if (entries.size > 1) {
-                description = _("This deletes them from %s on the server. It cannot be undone.").printf(account.display_name);
+                description = _("Deletes them from %s permanently.").printf(account.display_name);
             }
             var dialog = new Singularity.Widgets.ConfirmDialog(window.application, title, null, description,
                 _("Delete"), Singularity.Widgets.ConfirmDialog.ActionStyle.DESTRUCTIVE);
@@ -909,7 +909,7 @@ namespace Singularity.Apps.Files {
                 try {
                     yield target_drive.delete(entry, cancellable);
                 } catch (Error e) {
-                    report(_("Could not delete %s").printf(entry.name), e);
+                    report(_("Couldn't delete %s").printf(entry.name), e);
                 }
             }
             set_busy(false);

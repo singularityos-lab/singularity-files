@@ -326,7 +326,7 @@ namespace Singularity.Apps.Files.Archives {
         public static string ratio_text(int64 compressed, int64 uncompressed) {
             if (uncompressed <= 0) return "";
             double pct = 100.0 * (double) compressed / (double) uncompressed;
-            if (pct >= 100.0) return _("%.0f%% of the original size, no space saved").printf(pct);
+            if (pct >= 100.0) return _("%.0f%% of the original size").printf(pct);
             return _("%.0f%% of the original size, %.0f%% saved").printf(pct, 100.0 - pct);
         }
     }

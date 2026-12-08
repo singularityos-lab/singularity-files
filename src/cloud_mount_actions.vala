@@ -47,8 +47,8 @@ namespace Singularity.Apps.Files {
                 ? _("Delete %s?").printf(files[0].get_basename())
                 : ngettext("Delete %d Item?", "Delete %d Items?", files.length).printf(files.length);
             string description = files.length == 1
-                ? _("This deletes it from %s on the server. It cannot be undone.").printf(account)
-                : _("This deletes them from %s on the server. It cannot be undone.").printf(account);
+                ? _("Deletes it from %s permanently.").printf(account)
+                : _("Deletes them from %s permanently.").printf(account);
             var dialog = new Singularity.Widgets.ConfirmDialog(app, title, null, description,
                 _("Delete"), Singularity.Widgets.ConfirmDialog.ActionStyle.DESTRUCTIVE);
             if (parent != null) dialog.transient_for = parent;
