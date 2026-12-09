@@ -85,11 +85,11 @@ namespace Singularity.Apps.Files {
             status_holder.vexpand = true;
             stack.add_named(status_holder, "status");
 
-            var drop = new DropTarget(typeof(Gdk.FileList), Gdk.DragAction.COPY);
+            var drop = new DropTarget(typeof(Sit.FileList), Sit.DragAction.COPY);
             drop.drop.connect((value, x, y) => {
-                if (drive == null || !value.holds(typeof(Gdk.FileList))) return false;
+                if (drive == null || !value.holds(typeof(Sit.FileList))) return false;
                 var files = new Gee.ArrayList<File>();
-                foreach (unowned File f in ((Gdk.FileList) value.get_boxed()).get_files()) files.add(f);
+                foreach (unowned File f in ((Sit.FileList) value.get_boxed()).get_files()) files.add(f);
                 upload_files.begin(files);
                 return files.size > 0;
             });
@@ -634,31 +634,31 @@ namespace Singularity.Apps.Files {
             set_busy(false);
         }
 
-        private bool on_key_pressed(uint keyval, uint keycode, Gdk.ModifierType state) {
+        private bool on_key_pressed(uint keyval, uint keycode, Sit.ModifierType state) {
             if (!active) return false;
             var focus = window.get_focus();
             if (focus is Sit.Editable || focus is Sit.Text) return false;
-            bool ctrl = (state & Gdk.ModifierType.CONTROL_MASK) != 0;
-            bool shift = (state & Gdk.ModifierType.SHIFT_MASK) != 0;
-            if (keyval == Gdk.Key.F5) {
+            bool ctrl = (state & Sit.ModifierType.CONTROL_MASK) != 0;
+            bool shift = (state & Sit.ModifierType.SHIFT_MASK) != 0;
+            if (keyval == Sit.Key.F5) {
                 reload();
                 return true;
             }
-            if (ctrl && shift && (keyval == Gdk.Key.N || keyval == Gdk.Key.n)) {
+            if (ctrl && shift && (keyval == Sit.Key.N || keyval == Sit.Key.n)) {
                 ask_new_folder();
                 return true;
             }
-            if (ctrl && (keyval == Gdk.Key.a || keyval == Gdk.Key.A)) {
+            if (ctrl && (keyval == Sit.Key.a || keyval == Sit.Key.A)) {
                 selection.select_all();
                 return true;
             }
             var selected = selected_entries();
             if (selected.size == 0) return false;
-            if (!ctrl && (keyval == Gdk.Key.Delete || keyval == Gdk.Key.KP_Delete)) {
+            if (!ctrl && (keyval == Sit.Key.Delete || keyval == Sit.Key.KP_Delete)) {
                 confirm_delete(selected);
                 return true;
             }
-            if (keyval == Gdk.Key.F2 && selected.size == 1) {
+            if (keyval == Sit.Key.F2 && selected.size == 1) {
                 ask_rename(selected[0]);
                 return true;
             }
@@ -667,7 +667,7 @@ namespace Singularity.Apps.Files {
 
         private void show_item_menu(Widget widget, CloudEntry entry, double x, double y) {
             var menu = new Singularity.Widgets.ContextMenu(widget);
-            Gdk.Rectangle rect = { (int) x, (int) y, 1, 1 };
+            Sit.Rectangle rect = { (int) x, (int) y, 1, 1 };
             menu.set_pointing_to(rect);
             var selected = selected_entries();
             if (selected.size <= 1) {
@@ -686,7 +686,7 @@ namespace Singularity.Apps.Files {
         private void show_background_menu(Widget widget, double x, double y) {
             if (drive == null) return;
             var menu = new Singularity.Widgets.ContextMenu(widget);
-            Gdk.Rectangle rect = { (int) x, (int) y, 1, 1 };
+            Sit.Rectangle rect = { (int) x, (int) y, 1, 1 };
             menu.set_pointing_to(rect);
             menu.add_item(_("New Folder…"), "folder-new-symbolic", () => ask_new_folder());
             menu.add_item(_("Upload…"), "document-send-symbolic", () => choose_upload());

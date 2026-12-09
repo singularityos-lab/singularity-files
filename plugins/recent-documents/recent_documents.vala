@@ -51,7 +51,7 @@ public class RecentDocumentsPlugin : Object, Singularity.Plugin, Singularity.Doc
             var uris = new List<string>();
             uris.append(uri);
             try {
-                app.launch_uris(uris, Gdk.Display.get_default().get_app_launch_context());
+                app.launch_uris(uris, Sit.Display.get_default().get_app_launch_context());
             } catch (Error e) {
                 warning("Recent documents: cannot open %s: %s", uri, e.message);
             }
@@ -75,7 +75,7 @@ public class RecentDocumentsPlugin : Object, Singularity.Plugin, Singularity.Doc
 
     private static RecentInfo[] recent_for(DesktopAppInfo app) {
         string? exe = app.get_executable();
-        string exe_name = exe != null ? Path.get_basename(exe) : "";
+        string exe_name = exe != null ? GLib.Path.get_basename(exe) : "";
         string app_id = app.get_id() ?? "";
         if (app_id.has_suffix(".desktop")) app_id = app_id.substring(0, app_id.length - 8);
         var matching = new GenericArray<RecentInfo>();
@@ -106,7 +106,7 @@ public class RecentDocumentsPlugin : Object, Singularity.Plugin, Singularity.Doc
             } catch (ShellError e) {
                 continue;
             }
-            if (argv.length > 0 && Path.get_basename(argv[0]) == exe_name) return true;
+            if (argv.length > 0 && GLib.Path.get_basename(argv[0]) == exe_name) return true;
         }
         return false;
     }
@@ -124,7 +124,7 @@ public class RecentDocumentsPlugin : Object, Singularity.Plugin, Singularity.Doc
         string locale_dir = "/usr/share/locale";
         try {
             string exe = FileUtils.read_link("/proc/self/exe");
-            locale_dir = Path.build_filename(Path.get_dirname(Path.get_dirname(exe)), "share", "locale");
+            locale_dir = GLib.Path.build_filename(GLib.Path.get_dirname(GLib.Path.get_dirname(exe)), "share", "locale");
         } catch (Error e) { }
         Intl.bindtextdomain("singularity-files", locale_dir);
         Intl.bind_textdomain_codeset("singularity-files", "UTF-8");

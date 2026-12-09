@@ -24,7 +24,7 @@ namespace Singularity.Apps.Files {
         }
 
         private static string place_of (string path) {
-            string dir = Path.get_dirname (path);
+            string dir = GLib.Path.get_dirname (path);
             string home = Environment.get_home_dir ();
             if (dir == home) return _("Home");
             if (dir.has_prefix (home + "/")) return "~" + dir.substring (home.length);
@@ -38,7 +38,7 @@ namespace Singularity.Apps.Files {
             if (o.has_member ("path")) {
                 e.path = o.get_string_member ("path");
             } else if (o.has_member ("name") && parent != "") {
-                e.path = Path.build_filename (parent, o.get_string_member ("name"));
+                e.path = GLib.Path.build_filename (parent, o.get_string_member ("name"));
             } else {
                 return null;
             }
@@ -63,7 +63,7 @@ namespace Singularity.Apps.Files {
             var text = new Box (Orientation.VERTICAL, 1);
             text.hexpand = true;
             text.valign = Align.CENTER;
-            var name = new Label (Path.get_basename (e.path));
+            var name = new Label (GLib.Path.get_basename (e.path));
             name.xalign = 0;
             name.ellipsize = Pango.EllipsizeMode.MIDDLE;
             text.append (name);
@@ -135,7 +135,7 @@ namespace Singularity.Apps.Files {
             more.has_frame = false;
             more.halign = Align.START;
             more.add_css_class ("caption");
-            string open = parent != "" ? parent : Path.get_dirname (list.get_row_at_index (0).get_data<string> ("path"));
+            string open = parent != "" ? parent : GLib.Path.get_dirname (list.get_row_at_index (0).get_data<string> ("path"));
             more.clicked.connect (() => show_file (open));
             box.append (more);
             return box;

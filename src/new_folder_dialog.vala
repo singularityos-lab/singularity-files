@@ -183,7 +183,7 @@ namespace Singularity.Apps.Files {
         }
 
         private string icon_for(FolderTemplate t) {
-            var theme = IconTheme.get_for_display(Gdk.Display.get_default());
+            var theme = IconTheme.get_for_display(Sit.Display.get_default());
             return theme.has_icon(t.icon_name) ? t.icon_name : "folder";
         }
 

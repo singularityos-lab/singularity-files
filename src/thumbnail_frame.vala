@@ -27,22 +27,22 @@ namespace Singularity.Apps.Files {
         private ThumbnailTheme() {
             var settings = Sit.Settings.get_default();
             if (settings == null) return;
-            dark = settings.gtk_application_prefer_dark_theme;
-            settings.notify["gtk-application-prefer-dark-theme"].connect(() => {
-                dark = settings.gtk_application_prefer_dark_theme;
+            dark = settings.sit_application_prefer_dark_theme;
+            settings.notify["sit-application-prefer-dark-theme"].connect(() => {
+                dark = settings.sit_application_prefer_dark_theme;
             });
         }
     }
 
-    public class ThumbnailFrame : Object, Gdk.Paintable {
-        public Gdk.Paintable picture { get; construct; }
+    public class ThumbnailFrame : Object, Sit.Paintable {
+        public Sit.Paintable picture { get; construct; }
         public ThumbnailStyle style { get; construct; }
         public bool compact { get; construct; }
         public double tilt { get; construct; }
 
         private ulong theme_handler = 0;
 
-        public ThumbnailFrame(Gdk.Paintable picture, ThumbnailStyle style, bool compact, double tilt = 0.0) {
+        public ThumbnailFrame(Sit.Paintable picture, ThumbnailStyle style, bool compact, double tilt = 0.0) {
             Object(picture: picture, style: style, compact: compact, tilt: compact ? 0.0 : tilt);
         }
 
@@ -58,7 +58,7 @@ namespace Singularity.Apps.Files {
             return (double) ((int) (key.hash() % 7) - 3);
         }
 
-        public static Gdk.Paintable decorate(Gdk.Paintable picture, string? content_type, string key, bool compact) {
+        public static Sit.Paintable decorate(Sit.Paintable picture, string? content_type, string key, bool compact) {
             var style = ThumbnailStyle.for_content_type(content_type);
             if (style == ThumbnailStyle.PLAIN) return picture;
             return new ThumbnailFrame(picture, style, compact, tilt_for(key));
@@ -83,7 +83,7 @@ namespace Singularity.Apps.Files {
             return ratio.clamp(1.0, 1.9);
         }
 
-        public void snapshot(Gdk.Snapshot gdk_snapshot, double width, double height) {
+        public void snapshot(Sit.SnapshotBase gdk_snapshot, double width, double height) {
             var snapshot = (Sit.Snapshot) gdk_snapshot;
             bool dark = ThumbnailTheme.get_default().dark;
             double aspect = picture_aspect();
@@ -121,10 +121,10 @@ namespace Singularity.Apps.Files {
             var frame_rect = Graphene.Rect();
             frame_rect.init(0, 0, (float) frame_w, (float) frame_h);
             float radius = style == ThumbnailStyle.PHOTO ? (compact ? 1.5f : 2.5f) : (compact ? 2.0f : 3.0f);
-            var rounded = Gsk.RoundedRect();
+            var rounded = Sit.RoundedRect();
             rounded.init_from_rect(frame_rect, radius);
 
-            var shadow = Gdk.RGBA() { red = 0, green = 0, blue = 0, alpha = dark ? 0.55f : 0.28f };
+            var shadow = Sit.RGBA() { red = 0, green = 0, blue = 0, alpha = dark ? 0.55f : 0.28f };
             float blur = compact ? 1.5f : (float) double.max(2.0, margin * 0.9);
             snapshot.append_outset_shadow(rounded, shadow, 0, compact ? 0.5f : blur * 0.45f, 0, blur);
 
@@ -146,20 +146,20 @@ namespace Singularity.Apps.Files {
             if (style == ThumbnailStyle.PHOTO || dark) {
                 float edge = compact ? 1.0f : 0.8f;
                 float strength = style == ThumbnailStyle.FILM ? 0.24f : 0.10f;
-                var line = dark ? Gdk.RGBA() { red = 1, green = 1, blue = 1, alpha = strength }
-                                : Gdk.RGBA() { red = 0, green = 0, blue = 0, alpha = 0.10f };
+                var line = dark ? Sit.RGBA() { red = 1, green = 1, blue = 1, alpha = strength }
+                                : Sit.RGBA() { red = 0, green = 0, blue = 0, alpha = 0.10f };
                 snapshot.append_border(rounded, { edge, edge, edge, edge }, { line, line, line, line });
             }
             snapshot.restore();
         }
 
-        private Gdk.RGBA frame_color(bool dark) {
+        private Sit.RGBA frame_color(bool dark) {
             if (style == ThumbnailStyle.PHOTO) {
-                return dark ? Gdk.RGBA() { red = 0.91f, green = 0.90f, blue = 0.87f, alpha = 1 }
-                            : Gdk.RGBA() { red = 0.995f, green = 0.99f, blue = 0.975f, alpha = 1 };
+                return dark ? Sit.RGBA() { red = 0.91f, green = 0.90f, blue = 0.87f, alpha = 1 }
+                            : Sit.RGBA() { red = 0.995f, green = 0.99f, blue = 0.975f, alpha = 1 };
             }
-            return dark ? Gdk.RGBA() { red = 0.075f, green = 0.075f, blue = 0.085f, alpha = 1 }
-                        : Gdk.RGBA() { red = 0.14f, green = 0.14f, blue = 0.15f, alpha = 1 };
+            return dark ? Sit.RGBA() { red = 0.075f, green = 0.075f, blue = 0.085f, alpha = 1 }
+                        : Sit.RGBA() { red = 0.14f, green = 0.14f, blue = 0.15f, alpha = 1 };
         }
 
         private void draw_picture(Sit.Snapshot snapshot, Graphene.Rect area) {
@@ -189,14 +189,14 @@ namespace Singularity.Apps.Files {
             int count = (int) Math.floor((width - gap) / (hole_w + gap));
             if (count < 1) return;
             double start = (width - (count * hole_w + (count - 1) * gap)) / 2;
-            var color = dark ? Gdk.RGBA() { red = 0.44f, green = 0.44f, blue = 0.46f, alpha = 1 }
-                             : Gdk.RGBA() { red = 0.95f, green = 0.945f, blue = 0.93f, alpha = 1 };
+            var color = dark ? Sit.RGBA() { red = 0.44f, green = 0.44f, blue = 0.46f, alpha = 1 }
+                             : Sit.RGBA() { red = 0.95f, green = 0.945f, blue = 0.93f, alpha = 1 };
             float radius = (float) (hole_h * 0.3);
             for (int i = 0; i < count; i++) {
                 var rect = Graphene.Rect();
                 rect.init((float) (start + i * (hole_w + gap)), (float) (y + (band - hole_h) / 2),
                           (float) hole_w, (float) hole_h);
-                var hole = Gsk.RoundedRect();
+                var hole = Sit.RoundedRect();
                 hole.init_from_rect(rect, radius);
                 snapshot.push_rounded_clip(hole);
                 snapshot.append_color(color, rect);
@@ -210,18 +210,18 @@ namespace Singularity.Apps.Files {
             double cy = photo.get_y() + photo.get_height() - r - r * 0.45;
             var circle = Graphene.Rect();
             circle.init((float) (cx - r), (float) (cy - r), (float) (2 * r), (float) (2 * r));
-            var round = Gsk.RoundedRect();
+            var round = Sit.RoundedRect();
             round.init_from_rect(circle, (float) r);
             snapshot.push_rounded_clip(round);
             snapshot.append_color({ 0, 0, 0, 0.55f }, circle);
             snapshot.pop();
-            var builder = new Gsk.PathBuilder();
+            var builder = new Sit.PathBuilder();
             double t = r * 0.42;
             builder.move_to((float) (cx - t * 0.7), (float) (cy - t));
             builder.line_to((float) (cx + t), (float) cy);
             builder.line_to((float) (cx - t * 0.7), (float) (cy + t));
             builder.close();
-            snapshot.append_fill(builder.to_path(), Gsk.FillRule.WINDING, { 1, 1, 1, 0.95f });
+            snapshot.append_fill(builder.to_path(), Sit.FillRule.WINDING, { 1, 1, 1, 0.95f });
         }
     }
 }

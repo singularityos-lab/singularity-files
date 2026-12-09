@@ -42,7 +42,7 @@ public class VideoIconProvider : Object, Singularity.FileIconProvider {
         return mime.has_prefix("video/");
     }
 
-    public async Gdk.Paintable? load_icon(File file, int size) {
+    public async Sit.Paintable? load_icon(File file, int size) {
         try {
             var info = yield file.query_info_async(
                 FileAttribute.STANDARD_SIZE,

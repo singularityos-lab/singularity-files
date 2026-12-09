@@ -203,12 +203,12 @@ namespace Singularity.Apps {
                 page.subtitle = "";
                 if (writable) {
                     page.add_action_with_caption("folder", _("New Folder"), "",
-                        accelerator_get_label(Gdk.Key.n, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK), () => show_new_folder_dialog());
+                        accelerator_get_label(Sit.Key.n, Sit.ModifierType.CONTROL_MASK | Sit.ModifierType.SHIFT_MASK), () => show_new_folder_dialog());
                 }
                 if (can_paste) {
                     page.add_action_with_caption("edit-paste", _("Paste"),
                         ngettext("%u item", "%u items", clipboard_files.length).printf(clipboard_files.length),
-                        accelerator_get_label(Gdk.Key.v, Gdk.ModifierType.CONTROL_MASK), () => paste_files());
+                        accelerator_get_label(Sit.Key.v, Sit.ModifierType.CONTROL_MASK), () => paste_files());
                 }
                 if (!picker_mode) {
                     page.add_action("dev.sinty.leafs", _("Open Terminal Here"), "", () => launch_terminal());
@@ -1069,7 +1069,7 @@ namespace Singularity.Apps {
         private void load_files_css() {
             var provider = new Sit.CssProvider();
             provider.load_from_data(FILES_CSS.data);
-            var display = Gdk.Display.get_default();
+            var display = Sit.Display.get_default();
             if (display != null)
                 Sit.StyleContext.add_provider_for_display(
                     display, provider,
@@ -1224,7 +1224,7 @@ namespace Singularity.Apps {
             var search_entry_key = new EventControllerKey();
             search_entry_key.set_propagation_phase(PropagationPhase.CAPTURE);
             search_entry_key.key_pressed.connect((kv, kc, mstate) => {
-                if (kv == Gdk.Key.Return || kv == Gdk.Key.KP_Enter) {
+                if (kv == Sit.Key.Return || kv == Sit.Key.KP_Enter) {
                     // Open the selected item if any
                     var sel = file_view.model as SelectionModel;
                     if (sel != null) {
@@ -1244,12 +1244,12 @@ namespace Singularity.Apps {
                     clear_search();
                     return true;
                 }
-                if (kv == Gdk.Key.Escape) {
+                if (kv == Sit.Key.Escape) {
                     clear_search();
                     if (current_folder != null) navigate_to.begin(current_folder);
                     return true;
                 }
-                if (kv == Gdk.Key.Down || kv == Gdk.Key.Up) {
+                if (kv == Sit.Key.Down || kv == Sit.Key.Up) {
                     var sel = file_view.model as SelectionModel;
                     uint n = file_store.get_n_items();
                     if (sel != null && n > 0) {
@@ -1258,7 +1258,7 @@ namespace Singularity.Apps {
                             if (sel.is_selected(i)) { current = i; break; }
                         }
                         uint next;
-                        if (kv == Gdk.Key.Down)
+                        if (kv == Sit.Key.Down)
                             next = (current + 1) % n;
                         else
                             next = current > 0 ? current - 1 : n - 1;
@@ -1290,7 +1290,7 @@ namespace Singularity.Apps {
 
             var entry_key_ctrl = new EventControllerKey();
             entry_key_ctrl.key_pressed.connect((kv, kc, mstate) => {
-                if (kv == Gdk.Key.Return || kv == Gdk.Key.KP_Enter) {
+                if (kv == Sit.Key.Return || kv == Sit.Key.KP_Enter) {
                     string text = path_entry_widget.text.strip();
                     if (text.has_prefix("~/")) {
                         text = Environment.get_home_dir() + text.substring(1);
@@ -1305,7 +1305,7 @@ namespace Singularity.Apps {
                     path_bar_stack.visible_child_name = "bar";
                     return true;
                 }
-                if (kv == Gdk.Key.Escape) {
+                if (kv == Sit.Key.Escape) {
                     if (path_completion_popover != null) path_completion_popover.popdown();
                     path_bar_stack.visible_child_name = "bar";
                     return true;
@@ -1440,7 +1440,7 @@ namespace Singularity.Apps {
                 DriveHealthMonitor.get_default().changed.connect(() => rebuild_devices_section());
 
                 // Drag-to-bookmark: drop a folder URI onto the sidebar
-                var drop = new Sit.DropTarget(GLib.Type.INVALID, Gdk.DragAction.COPY);
+                var drop = new Sit.DropTarget(GLib.Type.INVALID, Sit.DragAction.COPY);
                 drop.set_gtypes({ typeof(string) });
                 drop.drop.connect((target, value, x, y) => {
                     string uri = value.get_string();
@@ -1643,7 +1643,7 @@ namespace Singularity.Apps {
                 var esc_ctrl = new EventControllerKey();
                 esc_ctrl.propagation_phase = Sit.PropagationPhase.CAPTURE;
                 esc_ctrl.key_pressed.connect((kv, kc, mstate) => {
-                    if (kv == Gdk.Key.Escape) {
+                    if (kv == Sit.Key.Escape) {
                         if (path_bar_stack != null &&
                             path_bar_stack.visible_child_name == "search") {
                             clear_search();
@@ -1661,7 +1661,7 @@ namespace Singularity.Apps {
 
             window.present();
             if (portal_mode) {
-                var toplevel = window.get_surface() as Gdk.Wayland.Toplevel;
+                var toplevel = window.get_surface() as Sit.Wayland.Toplevel;
                 if (toplevel != null) {
                     toplevel.set_application_id("dev.sinty.files");
                     if (portal_parent != null && portal_parent.has_prefix("wayland:"))
@@ -1701,16 +1701,16 @@ namespace Singularity.Apps {
                 box.set_data<Image>("thumb-img", img);
                 // Drag and drop source for list view
                 var drag_src = new DragSource();
-                drag_src.actions = Gdk.DragAction.COPY | Gdk.DragAction.MOVE;
+                drag_src.actions = Sit.DragAction.COPY | Sit.DragAction.MOVE;
                 drag_src.prepare.connect((x, y) => {
                     var fi = box.get_data<FileItem>("file-item");
                     if (fi == null) return null;
                     var uri = fi.file.get_uri();
-                    var file_list = new Gdk.FileList.from_array({ fi.file });
-                    var files_prov = new Gdk.ContentProvider.for_value(file_list);
-                    var uri_prov   = new Gdk.ContentProvider.for_bytes("text/uri-list", new GLib.Bytes((uri + "\r\n").data));
-                    var plain_prov = new Gdk.ContentProvider.for_bytes("text/plain",    new GLib.Bytes(uri.data));
-                    return new Gdk.ContentProvider.union({ files_prov, uri_prov, plain_prov });
+                    var file_list = new Sit.FileList.from_array({ fi.file });
+                    var files_prov = new Sit.ContentProvider.for_value(file_list);
+                    var uri_prov   = new Sit.ContentProvider.for_bytes("text/uri-list", new GLib.Bytes((uri + "\r\n").data));
+                    var plain_prov = new Sit.ContentProvider.for_bytes("text/plain",    new GLib.Bytes(uri.data));
+                    return new Sit.ContentProvider.union({ files_prov, uri_prov, plain_prov });
                 });
                 box.add_controller(drag_src);
                 Singularity.Animation.DragLift.attach(drag_src, box);
@@ -1980,16 +1980,16 @@ namespace Singularity.Apps {
                 box.add_controller(gesture);
                 // Drag and drop source - COPY and MOVE for external apps too
                 var drag_src = new DragSource();
-                drag_src.actions = Gdk.DragAction.COPY | Gdk.DragAction.MOVE;
+                drag_src.actions = Sit.DragAction.COPY | Sit.DragAction.MOVE;
                 drag_src.prepare.connect((x, y) => {
                     var fi = box.get_data<FileItem>("file-item");
                     if (fi == null) return null;
                     var uri = fi.file.get_uri();
-                    var file_list = new Gdk.FileList.from_array({ fi.file });
-                    var files_prov = new Gdk.ContentProvider.for_value(file_list);
-                    var uri_prov   = new Gdk.ContentProvider.for_bytes("text/uri-list", new GLib.Bytes((uri + "\r\n").data));
-                    var plain_prov = new Gdk.ContentProvider.for_bytes("text/plain",    new GLib.Bytes(uri.data));
-                    return new Gdk.ContentProvider.union({ files_prov, uri_prov, plain_prov });
+                    var file_list = new Sit.FileList.from_array({ fi.file });
+                    var files_prov = new Sit.ContentProvider.for_value(file_list);
+                    var uri_prov   = new Sit.ContentProvider.for_bytes("text/uri-list", new GLib.Bytes((uri + "\r\n").data));
+                    var plain_prov = new Sit.ContentProvider.for_bytes("text/plain",    new GLib.Bytes(uri.data));
+                    return new Sit.ContentProvider.union({ files_prov, uri_prov, plain_prov });
                 });
                 box.add_controller(drag_src);
                 Singularity.Animation.DragLift.attach(drag_src, box);
@@ -2147,7 +2147,7 @@ namespace Singularity.Apps {
 
         // host paths shared with Linux, read straight from the broker policy file.
         private string[] ush_list_shared_dirs(bool dev) {
-            string path = Path.build_filename(Environment.get_home_dir(),
+            string path = GLib.Path.build_filename(Environment.get_home_dir(),
                 ".local", "share", "ush", "policy.json");
             string[] result = {};
             try {
@@ -2174,7 +2174,7 @@ namespace Singularity.Apps {
 
         // ush guest home (its private layer), or null if ush isn't installed.
         private string? ush_linux_home() {
-            string p = Path.build_filename(Environment.get_home_dir(),
+            string p = GLib.Path.build_filename(Environment.get_home_dir(),
                 ".local", "share", "ush", "layers", "persistent", "home");
             if (FileUtils.test(p, FileTest.IS_DIR))
                 return p;
@@ -2183,7 +2183,7 @@ namespace Singularity.Apps {
 
         // dsh developer home, or null until the dev environment is first launched.
         private string? ush_dev_home() {
-            string p = Path.build_filename(Environment.get_home_dir(),
+            string p = GLib.Path.build_filename(Environment.get_home_dir(),
                 ".local", "share", "ush", "layers", "persistent", "dev-home");
             if (FileUtils.test(p, FileTest.IS_DIR))
                 return p;
@@ -2198,11 +2198,11 @@ namespace Singularity.Apps {
             string? fpath = item.file.get_path();
             if (fpath == null)
                 return null;
-            string ush_root = Path.build_filename(Environment.get_home_dir(),
+            string ush_root = GLib.Path.build_filename(Environment.get_home_dir(),
                 ".local", "share", "ush");
             if (fpath == ush_root || fpath.has_prefix(ush_root + "/"))
                 return null;
-            return item.is_folder ? fpath : Path.get_dirname(fpath);
+            return item.is_folder ? fpath : GLib.Path.get_dirname(fpath);
         }
 
         private UshBroker? ush_broker_proxy() {
@@ -2278,11 +2278,11 @@ namespace Singularity.Apps {
             this.send_notification("ush-share", notif);
         }
 
-        private bool on_key_pressed(uint keyval, uint keycode, Gdk.ModifierType state) {
+        private bool on_key_pressed(uint keyval, uint keycode, Sit.ModifierType state) {
             if (_cloud_view != null && _cloud_view.active) return false;
-            bool ctrl = (state & Gdk.ModifierType.CONTROL_MASK) != 0;
+            bool ctrl = (state & Sit.ModifierType.CONTROL_MASK) != 0;
 
-            if (!ctrl && keyval == Gdk.Key.F5 && current_folder != null) {
+            if (!ctrl && keyval == Sit.Key.F5 && current_folder != null) {
                 if (!refresh_columns()) navigate_to.begin(current_folder);
                 return true;
             }
@@ -2294,19 +2294,19 @@ namespace Singularity.Apps {
             if (!ctrl) {
                 var focusw = active_window != null ? active_window.get_focus() : null;
                 if (focusw is Sit.Editable || focusw is Sit.Text) {
-                    unichar uc = Gdk.keyval_to_unicode(keyval);
-                    if (keyval == Gdk.Key.space || uc > 0x20) return false;
+                    unichar uc = Sit.keyval_to_unicode(keyval);
+                    if (keyval == Sit.Key.space || uc > 0x20) return false;
                 }
             }
 
             // Enter/Return in picker mode - submit selection
-            if (picker_mode && !ctrl && (keyval == Gdk.Key.Return || keyval == Gdk.Key.KP_Enter)) {
+            if (picker_mode && !ctrl && (keyval == Sit.Key.Return || keyval == Sit.Key.KP_Enter)) {
                 submit_picker_selection();
                 return true;
             }
 
             // ESC in picker mode - two-level: clear search first, then close
-            if (picker_mode && keyval == Gdk.Key.Escape) {
+            if (picker_mode && keyval == Sit.Key.Escape) {
                 if (path_bar_stack != null &&
                     path_bar_stack.visible_child_name == "search") {
                     clear_search();
@@ -2319,7 +2319,7 @@ namespace Singularity.Apps {
             }
 
             // ESC in non-picker mode - clear search first, then cancel cut
-            if (!picker_mode && keyval == Gdk.Key.Escape &&
+            if (!picker_mode && keyval == Sit.Key.Escape &&
                 path_bar_stack != null && path_bar_stack.visible_child_name == "search") {
                 clear_search();
                 if (current_folder != null) navigate_to.begin(current_folder);
@@ -2327,7 +2327,7 @@ namespace Singularity.Apps {
             }
 
             // ESC - cancel cut mode
-            if (!picker_mode && keyval == Gdk.Key.Escape && clipboard_is_cut) {
+            if (!picker_mode && keyval == Sit.Key.Escape && clipboard_is_cut) {
                 clipboard_is_cut = false;
                 clipboard_files = new GLib.GenericArray<File>();
                 update_menu_actions();
@@ -2336,39 +2336,39 @@ namespace Singularity.Apps {
             }
 
             // Ctrl+P opens the path-entry palette (same effect as "/").
-            if (ctrl && keyval == Gdk.Key.p) {
+            if (ctrl && keyval == Sit.Key.p) {
                 open_location_entry();
                 return true;
             }
 
             // Ctrl+A - select all
-            if (ctrl && keyval == Gdk.Key.a) {
+            if (ctrl && keyval == Sit.Key.a) {
                 select_all_files();
                 return true;
             }
 
             // Ctrl+C - copy selected file to clipboard
-            if (ctrl && keyval == Gdk.Key.c) {
+            if (ctrl && keyval == Sit.Key.c) {
                 copy_selected(false);
                 return true;
             }
             // Ctrl+X / Ctrl+K - cut selected file
-            if (ctrl && (keyval == Gdk.Key.x || keyval == Gdk.Key.k)) {
+            if (ctrl && (keyval == Sit.Key.x || keyval == Sit.Key.k)) {
                 copy_selected(true);
                 return true;
             }
             // Ctrl+V - paste
-            if (ctrl && keyval == Gdk.Key.v) {
+            if (ctrl && keyval == Sit.Key.v) {
                 paste_files();
                 return true;
             }
             // Delete / KP_Delete - move selected file to trash (async via ops manager)
-            if (!ctrl && (keyval == Gdk.Key.Delete || keyval == Gdk.Key.KP_Delete)) {
+            if (!ctrl && (keyval == Sit.Key.Delete || keyval == Sit.Key.KP_Delete)) {
                 trash_selected();
                 return true;
             }
             // "/" - focus path entry
-            if (!ctrl && keyval == Gdk.Key.slash) {
+            if (!ctrl && keyval == Sit.Key.slash) {
                 if (path_bar_stack != null && path_bar_stack.visible_child_name == "bar") {
                     if (current_folder != null) {
                         path_entry_widget.text = current_folder.get_path() ?? "";
@@ -2382,7 +2382,7 @@ namespace Singularity.Apps {
                 return false;
             }
             // "~" - focus path entry pre-filled with home dir
-            if (keyval == Gdk.Key.asciitilde && path_bar_stack != null && path_bar_stack.visible_child_name == "bar") {
+            if (keyval == Sit.Key.asciitilde && path_bar_stack != null && path_bar_stack.visible_child_name == "bar") {
                 path_entry_widget.text = Environment.get_home_dir() + "/";
                 path_bar_stack.visible_child_name = "entry";
                 path_entry_widget.grab_focus();
@@ -2392,7 +2392,7 @@ namespace Singularity.Apps {
             }
             // Printable character, open search mode (excludes Space which is handled below)
             if (!ctrl && path_bar_stack != null && path_bar_stack.visible_child_name == "bar" && file_view_has_focus()) {
-                unichar uc = Gdk.keyval_to_unicode(keyval);
+                unichar uc = Sit.keyval_to_unicode(keyval);
                 if (uc > 0x20 && uc != 0x7F && settings.get_string("typing-in-folder") == "select") {
                     type_ahead(uc);
                     return true;
@@ -2408,22 +2408,22 @@ namespace Singularity.Apps {
                 }
             }
             // Ctrl+N - new window (spawn separate process to avoid shared state)
-            if (ctrl && (state & Gdk.ModifierType.SHIFT_MASK) == 0 && keyval == Gdk.Key.n) {
+            if (ctrl && (state & Sit.ModifierType.SHIFT_MASK) == 0 && keyval == Sit.Key.n) {
                 open_new_window();
                 return true;
             }
             // Ctrl+Shift+N - new folder
-            if (ctrl && (state & Gdk.ModifierType.SHIFT_MASK) != 0 && (keyval == Gdk.Key.n || keyval == Gdk.Key.N)) {
+            if (ctrl && (state & Sit.ModifierType.SHIFT_MASK) != 0 && (keyval == Sit.Key.n || keyval == Sit.Key.N)) {
                 show_new_folder_dialog();
                 return true;
             }
             // F2 renames the selected row. Column mode tracks selection per pane
             // (separate from file_view's model), so check there first.
-            if (!ctrl && keyval == Gdk.Key.F2) {
+            if (!ctrl && keyval == Sit.Key.F2) {
                 if (rename_selected()) return true;
             }
             // Space - quick preview (independent of show-previews thumbnail setting)
-            if (!ctrl && keyval == Gdk.Key.space) {
+            if (!ctrl && keyval == Sit.Key.space) {
                 var selected = get_selected_items();
                 if (selected.length > 0) {
                     trigger_preview(selected.get(0).file.get_uri());
@@ -2432,32 +2432,32 @@ namespace Singularity.Apps {
                 return true; // consume Space even with no selection to avoid GTK default
             }
             // Ctrl+H - toggle hidden files
-            if (ctrl && keyval == Gdk.Key.h) {
+            if (ctrl && keyval == Sit.Key.h) {
                 bool current = settings.get_boolean("show-hidden");
                 settings.set_boolean("show-hidden", !current);
                 return true;
             }
             // Ctrl+Shift+V - cycle view mode (list, grid, column)
-            if (ctrl && (state & Gdk.ModifierType.SHIFT_MASK) != 0 && (keyval == Gdk.Key.v || keyval == Gdk.Key.V)) {
+            if (ctrl && (state & Sit.ModifierType.SHIFT_MASK) != 0 && (keyval == Sit.Key.v || keyval == Sit.Key.V)) {
                 string cur = settings.get_string("view-mode");
                 string next = (cur == "list") ? "grid" : (cur == "grid") ? "column" : "list";
                 settings.set_string("view-mode", next);
                 return true;
             }
             // Ctrl+Plus / Ctrl+Equal - increase grid icon size
-            if (ctrl && (keyval == Gdk.Key.plus || keyval == Gdk.Key.equal || keyval == Gdk.Key.KP_Add)) {
+            if (ctrl && (keyval == Sit.Key.plus || keyval == Sit.Key.equal || keyval == Sit.Key.KP_Add)) {
                 int sz = int.min(128, settings.get_int("icon-size") + 8);
                 settings.set_int("icon-size", sz);
                 return true;
             }
             // Ctrl+Minus - decrease grid icon size
-            if (ctrl && (keyval == Gdk.Key.minus || keyval == Gdk.Key.KP_Subtract)) {
+            if (ctrl && (keyval == Sit.Key.minus || keyval == Sit.Key.KP_Subtract)) {
                 int sz = int.max(24, settings.get_int("icon-size") - 8);
                 settings.set_int("icon-size", sz);
                 return true;
             }
             // Ctrl+0 - reset grid icon size to default
-            if (ctrl && (keyval == Gdk.Key.@0 || keyval == Gdk.Key.KP_0)) {
+            if (ctrl && (keyval == Sit.Key.@0 || keyval == Sit.Key.KP_0)) {
                 settings.set_int("icon-size", 48);
                 return true;
             }
@@ -2730,7 +2730,7 @@ namespace Singularity.Apps {
 
         private void show_background_context_menu(Widget widget, double mx, double my) {
             var menu = new Singularity.Widgets.ContextMenu(widget);
-            Gdk.Rectangle rect = { (int)mx, (int)my, 1, 1 };
+            Sit.Rectangle rect = { (int)mx, (int)my, 1, 1 };
             menu.set_pointing_to(rect);
             menu.add_item(_("New Folder…"), "folder-new-symbolic", () => {
                 show_new_folder_dialog();
@@ -2894,7 +2894,7 @@ namespace Singularity.Apps {
             var files = new GLib.List<File>();
             files.append(file);
             try {
-                app.launch(files, Gdk.Display.get_default().get_app_launch_context());
+                app.launch(files, Sit.Display.get_default().get_app_launch_context());
             } catch (Error e) {
                 warning("Launch %s failed: %s", app.get_id(), e.message);
             }
@@ -3165,7 +3165,7 @@ namespace Singularity.Apps {
         private void show_context_menu(Widget widget, FileItem item, double mx = -1, double my = -1) {
             var menu = new Singularity.Widgets.ContextMenu(widget);
             if (mx >= 0 && my >= 0) {
-                Gdk.Rectangle rect = { (int)mx, (int)my, 1, 1 };
+                Sit.Rectangle rect = { (int)mx, (int)my, 1, 1 };
                 menu.set_pointing_to(rect);
             }
             bool in_trash = (current_folder != null && current_folder.get_uri().has_prefix("trash://"));
@@ -3398,7 +3398,7 @@ namespace Singularity.Apps {
             var popover = new Popover();
             popover.set_parent(widget);
             popover.has_arrow = false;
-            Gdk.Rectangle rect = { (int)mx, (int)my, 1, 1 };
+            Sit.Rectangle rect = { (int)mx, (int)my, 1, 1 };
             popover.set_pointing_to(rect);
             var box = new Box(Orientation.VERTICAL, 4);
             box.margin_top = 6;
@@ -3478,11 +3478,11 @@ namespace Singularity.Apps {
             var key = new EventControllerKey();
             key.set_propagation_phase(PropagationPhase.CAPTURE);
             key.key_pressed.connect((kv, kc, mstate) => {
-                if (kv == Gdk.Key.Return || kv == Gdk.Key.KP_Enter) {
+                if (kv == Sit.Key.Return || kv == Sit.Key.KP_Enter) {
                     commit_inline_rename();
                     return true;
                 }
-                if (kv == Gdk.Key.Escape) {
+                if (kv == Sit.Key.Escape) {
                     cancel_inline_rename();
                     return true;
                 }
@@ -3955,7 +3955,7 @@ namespace Singularity.Apps {
             gesture.button = 3;
             gesture.pressed.connect((n, x, y) => {
                 var menu = new Singularity.Widgets.ContextMenu(btn);
-                Gdk.Rectangle rect = { (int)x, (int)y, 1, 1 };
+                Sit.Rectangle rect = { (int)x, (int)y, 1, 1 };
                 menu.set_pointing_to(rect);
                 menu.add_item("Remove Bookmark", "list-remove-symbolic", () => {
                     remove_bookmark(path);
@@ -4019,9 +4019,9 @@ namespace Singularity.Apps {
                 row.append(new Label(name));
                 btn.set_child(row);
                 btn.clicked.connect(() => show_toast(_("Drop files on %s to send").printf(name)));
-                var drop = new DropTarget(typeof(Gdk.FileList), Gdk.DragAction.COPY);
+                var drop = new DropTarget(typeof(Sit.FileList), Sit.DragAction.COPY);
                 drop.drop.connect((value, x, y) => {
-                    var list = (Gdk.FileList) value.get_boxed();
+                    var list = (Sit.FileList) value.get_boxed();
                     File[] files = {};
                     foreach (var f in list.get_files()) files += f;
                     if (files.length == 0) return false;
@@ -4184,14 +4184,14 @@ namespace Singularity.Apps {
 
         private void add_sidebar_folder_drop(Widget widget, string destination_path) {
             var destination = File.new_for_path(destination_path);
-            var drop = new DropTarget(typeof(Gdk.FileList),
-                Gdk.DragAction.COPY | Gdk.DragAction.MOVE);
+            var drop = new DropTarget(typeof(Sit.FileList),
+                Sit.DragAction.COPY | Sit.DragAction.MOVE);
             unowned DropTarget drop_ref = drop;
-            drop.set_gtypes({ typeof(Gdk.FileList), typeof(GLib.File), typeof(string) });
+            drop.set_gtypes({ typeof(Sit.FileList), typeof(GLib.File), typeof(string) });
             drop.drop.connect((value, x, y) => {
                 var sources = new Gee.ArrayList<GLib.File>();
-                if (value.holds(typeof(Gdk.FileList))) {
-                    var files = (Gdk.FileList) value.get_boxed();
+                if (value.holds(typeof(Sit.FileList))) {
+                    var files = (Sit.FileList) value.get_boxed();
                     foreach (unowned GLib.File file in files.get_files()) sources.add(file);
                 } else if (value.holds(typeof(GLib.File))) {
                     var file = (GLib.File) value.get_object();
@@ -4215,7 +4215,7 @@ namespace Singularity.Apps {
                 var current_drop = drop_ref.get_current_drop();
                 if (current_drop != null) {
                     var drag = current_drop.get_drag();
-                    move = drag != null && drag.get_selected_action() == Gdk.DragAction.MOVE;
+                    move = drag != null && drag.get_selected_action() == Sit.DragAction.MOVE;
                 }
                 ensure_ops_manager();
                 var op = _ops.start_transfer(sources.to_array(), destination, move);
@@ -4779,7 +4779,7 @@ namespace Singularity.Apps {
         }
 
         private const int THUMB_CACHE_SIZE = 400;
-        private Gee.HashMap<string, Gdk.Paintable> thumb_cache = new Gee.HashMap<string, Gdk.Paintable>();
+        private Gee.HashMap<string, Sit.Paintable> thumb_cache = new Gee.HashMap<string, Sit.Paintable>();
         private Gee.LinkedList<string> thumb_order = new Gee.LinkedList<string>();
         private Mutex thumb_lock = Mutex();
         private Gee.HashMap<string, int> thumb_wanted = new Gee.HashMap<string, int>();
@@ -4800,7 +4800,7 @@ namespace Singularity.Apps {
             return wanted;
         }
 
-        private void thumb_remember(string key, Gdk.Paintable paintable) {
+        private void thumb_remember(string key, Sit.Paintable paintable) {
             if (!thumb_cache.has_key(key)) thumb_order.add(key);
             thumb_cache[key] = paintable;
             while (thumb_order.size > THUMB_CACHE_SIZE) thumb_cache.unset(thumb_order.poll_head());
@@ -4870,7 +4870,7 @@ namespace Singularity.Apps {
         private Singularity.Async.Apply? decode_thumbnail(ThumbJob job) {
             if (!thumb_is_wanted(job.file_path)) return null;
             var background = Singularity.BackgroundWork.enter();
-            Gdk.Texture? texture = null;
+            Sit.Texture? texture = null;
             thumb_lock.lock();
             if (thumb_compute == null) thumb_compute = new Singularity.Compute();
             thumb_lock.unlock();
@@ -4881,12 +4881,12 @@ namespace Singularity.Apps {
                 uint32 header[4];
                 Memory.copy(header, packed, 16);
                 var pixels = new Bytes(packed[16:packed.length]);
-                var format = header[3] != 0 ? Gdk.MemoryFormat.R8G8B8A8 : Gdk.MemoryFormat.R8G8B8;
-                texture = new Gdk.MemoryTexture((int) header[0], (int) header[1], format, pixels, header[2]);
+                var format = header[3] != 0 ? Sit.MemoryFormat.R8G8B8A8 : Sit.MemoryFormat.R8G8B8;
+                texture = new Sit.MemoryTexture((int) header[0], (int) header[1], format, pixels, header[2]);
             }
             background.finish();
             return () => {
-                Gdk.Paintable? paintable = null;
+                Sit.Paintable? paintable = null;
                 if (texture != null) {
                     paintable = Files.ThumbnailFrame.decorate(texture, job.content_type, job.file_path, job.compact);
                     thumb_remember(job.key, paintable);
@@ -5240,7 +5240,7 @@ namespace Singularity.Apps {
         private string icon_name_from_gicon(GLib.Icon? gi, string fallback) {
             if (gi is GLib.ThemedIcon) {
                 var names = ((GLib.ThemedIcon) gi).get_names();
-                var theme = Sit.IconTheme.get_for_display(Gdk.Display.get_default());
+                var theme = Sit.IconTheme.get_for_display(Sit.Display.get_default());
                 foreach (var n in names) {
                     if (!n.has_suffix("-symbolic") && theme.has_icon(n)) return n;
                 }

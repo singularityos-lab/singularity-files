@@ -73,7 +73,7 @@ public class PlacesDockPlugin : Object, Singularity.Plugin, Singularity.DockCont
             var uris = new List<string>();
             uris.append(uri);
             try {
-                app.launch_uris(uris, Gdk.Display.get_default().get_app_launch_context());
+                app.launch_uris(uris, Sit.Display.get_default().get_app_launch_context());
             } catch (Error e) {
                 warning("Places: cannot open %s: %s", uri, e.message);
             }
@@ -82,8 +82,8 @@ public class PlacesDockPlugin : Object, Singularity.Plugin, Singularity.DockCont
 
     private static GenericArray<Bookmark> load_bookmarks() {
         var result = new GenericArray<Bookmark>();
-        string ours = Path.build_filename(Environment.get_user_config_dir(), "singularity", "bookmarks");
-        string gtk = Path.build_filename(Environment.get_user_config_dir(), "gtk-3.0", "bookmarks");
+        string ours = GLib.Path.build_filename(Environment.get_user_config_dir(), "singularity", "bookmarks");
+        string gtk = GLib.Path.build_filename(Environment.get_user_config_dir(), "gtk-3.0", "bookmarks");
         string path = FileUtils.test(ours, FileTest.EXISTS) ? ours : gtk;
         string contents;
         try {
@@ -107,7 +107,7 @@ public class PlacesDockPlugin : Object, Singularity.Plugin, Singularity.DockCont
         string locale_dir = "/usr/share/locale";
         try {
             string exe = FileUtils.read_link("/proc/self/exe");
-            locale_dir = Path.build_filename(Path.get_dirname(Path.get_dirname(exe)), "share", "locale");
+            locale_dir = GLib.Path.build_filename(GLib.Path.get_dirname(GLib.Path.get_dirname(exe)), "share", "locale");
         } catch (Error e) { }
         Intl.bindtextdomain("singularity-files", locale_dir);
         Intl.bind_textdomain_codeset("singularity-files", "UTF-8");

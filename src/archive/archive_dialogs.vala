@@ -58,7 +58,7 @@ namespace Singularity.Apps.Files.Archives {
             fields.hexpand = true;
             fields.valign = Align.CENTER;
             var what = new Label(sources.length == 1
-                ? _("\"%s\" in %s").printf(Path.get_basename(sources[0]), folder_label(folder))
+                ? _("\"%s\" in %s").printf(GLib.Path.get_basename(sources[0]), folder_label(folder))
                 : ngettext("%d item in %s", "%d items in %s", sources.length).printf(sources.length, folder_label(folder)));
             what.xalign = 0;
             what.ellipsize = Pango.EllipsizeMode.MIDDLE;
@@ -180,7 +180,7 @@ namespace Singularity.Apps.Files.Archives {
 
         private string target_path() {
             string name = name_entry.text.strip();
-            return Path.build_filename(folder.get_path() ?? "", name + current_kind().extension());
+            return GLib.Path.build_filename(folder.get_path() ?? "", name + current_kind().extension());
         }
 
         private bool validate() {
@@ -200,7 +200,7 @@ namespace Singularity.Apps.Files.Archives {
             if (problem == null) {
                 message_label.label = protect_group.visible && password_row.text != ""
                     ? _("AES-256, file names stay visible")
-                    : _("Saved as %s").printf(Path.get_basename(target_path()));
+                    : _("Saved as %s").printf(GLib.Path.get_basename(target_path()));
                 message_icon.icon_name = protect_group.visible && password_row.text != "" ? "channel-secure-symbolic" : "emblem-ok-symbolic";
                 message_label.remove_css_class("error");
             } else {
