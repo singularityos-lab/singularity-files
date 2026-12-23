@@ -53,7 +53,7 @@ fn addPlace(box sit.Box, name String, path String, iconName String) void {
 fn droppedFiles(value sit.ContentValue) texts.List {
     var found = texts.NewList()
     if value.Holds("GdkFileList") {
-        const files = value.GetFiles()
+        var files = value.GetFiles()
         for at in range(0, files.Len(), 1) {
             const file = files.At(at, fn(item String) String { text.Copy(item) }) else { break }
             found.Append(locationOf(file))

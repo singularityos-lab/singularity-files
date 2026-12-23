@@ -991,7 +991,7 @@ fn uploadAll(&drive services.CloudDrive, folder String, files texts.List, token 
             continue
         }
         match drive.Upload(folder, name, file, token, ignoreProgress) {
-            Ok: { answer.done += 1 }
+            Ok(_): { answer.done += 1 }
             Err(problem): {
                 answer.failed.Append($name)
                 answer.problems.Push($problem)
