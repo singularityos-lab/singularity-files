@@ -74,7 +74,7 @@ fn expectSameTree(first String, second String) void {
 
 fn oneSource(path String) texts.List {
     var list = texts.NewList()
-    list.Append(path)
+    list.Append(text.Copy(path))
     list
 }
 
@@ -117,8 +117,9 @@ fn bytesOf(values String) own bytes.Bytes {
     const parts = texts.Split(values, 32)
     var index = 0
     while index < parts.Len() {
-        const value = texts.ParseUnsigned(parts.At(index), 16) else { panic("bad byte") }
-        builder.WriteByte(value) else { panic("no memory") }
+        const value = texts.ParseUnsigned(parts.At(index), 16, 8) else { panic("bad byte") }
+        const one = u8.From(value) else { panic("bad byte") }
+        builder.WriteByte(one) else { panic("no memory") }
         index += 1
     }
     const finished = builder.Finish() else { panic("no memory") }
@@ -296,7 +297,7 @@ fn conflictArchive(root String) String {
     put(second, "second")
     const archive = gio.BuildFilename(root, "c.zip")
     var sources = oneSource(first)
-    sources.Append(second)
+    sources.Append($second)
     var creator = newArchiveCreator($sources, archive)
     creator.Run() else problem { panic(archiveErrorText(problem)) }
     archive

@@ -1,0 +1,7 @@
+package videothumbnails
+
+import sinty
+
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
+
+extern c fn PluginEntry() String as singularity_files_plugin_new { sinty.FilesPluginHandle(newVideoThumbnailsPlugin()) }

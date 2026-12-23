@@ -133,7 +133,7 @@ test "the templates of the application are complete" {
     var index = 0
     while index < list.Len() {
         const template = col.At(list, index)
-        ids.Append(template.Id)
+        ids.Append(text.Copy(template.Id))
         expect(template.Name != "" && template.Summary != "" && template.IconName != "")
         expect(template.Entries.Len() > 0)
         index += 1
@@ -146,9 +146,9 @@ test "entries that leave the folder are refused" {
         "{\"path\":\"/abs.txt\",\"content\":\"x\"},{\"path\":\"ok/\"}]},{\"id\":\"\",\"name\":\"skip\"}]}"
     const list = parseTemplates(source) else problem { panic(problem) }
     expect(list.Len() == 1)
-    const entries = col.At(list, 0).Entries
-    expect(entries.Len() == 1)
-    const entry = col.At(entries, 0)
+    const bad = col.At(list, 0)
+    expect(bad.Entries.Len() == 1)
+    const entry = col.At(bad.Entries, 0)
     expect(entry.Path == "ok" && entry.IsDir)
 }
 

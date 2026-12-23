@@ -2,28 +2,107 @@ package main
 
 import sinty
 import sinty.collections as col
+import sinty.media as media
+import sit
+import sit.gio as gio
 import std.text
 import texts
 
 struct pluginState {
     actions col.Vec<sinty.FileAction>
-    loaded bool
+    providers col.Vec<sinty.FileIconProvider>
+    loaded col.Vec<sinty.FilesPlugin>
+    ready bool
 }
 
 @threadlocal
-var plugins pluginState = pluginState { actions = col.NewVec<sinty.FileAction>() loaded = false }
+var plugins pluginState = pluginState {
+    actions = col.NewVec<sinty.FileAction>() providers = col.NewVec<sinty.FileIconProvider>() loaded = col.NewVec<sinty.FilesPlugin>() ready = false
+}
+
+/// Reads the declared actions and turns on the plugins of Files, once.
+fn startPlugins() void {
+    if plugins.With(fn(s pluginState) bool { s.ready }) return
+    var pending Option<col.Vec<sinty.FileAction>> = .Some(sinty.LoadFileActions())
+    plugins.Edit(fn(&s pluginState) void capture(&pending) {
+        s.ready = true
+        const read = replace pending with .None else { return }
+        s.actions = read
+    })
+    loadFilesPlugins()
+}
+
+fn pluginContext() sinty.FilesPluginContext {
+    sinty.NewFilesPluginContext(
+        fn(provider sinty.FileIconProvider) void {
+            plugins.Edit(fn(&s pluginState) void capture(provider) { if providerIndex(s.providers, provider.Id) < 0 { s.providers.Push(provider.Clone()) } })
+        },
+        fn(provider sinty.FileIconProvider) void {
+            plugins.Edit(fn(&s pluginState) void capture(provider) {
+                const index = providerIndex(s.providers, provider.Id)
+                if index >= 0 { discard s.providers.RemoveAt(index) }
+            })
+        },
+        fn(entry sinty.FileAction) void {
+            plugins.Edit(fn(&s pluginState) void capture(entry) { if actionIndex(s.actions, entry.Id) < 0 { s.actions.Push(entry.Clone()) } })
+        },
+        fn(entry sinty.FileAction) void {
+            plugins.Edit(fn(&s pluginState) void capture(entry) {
+                const index = actionIndex(s.actions, entry.Id)
+                if index >= 0 { discard s.actions.RemoveAt(index) }
+            })
+        }
+    )
+}
+
+fn providerIndex(providers col.Vec<sinty.FileIconProvider>, id u64) i32 {
+    var found = -1
+    providers.Each(fn(index i32, provider sinty.FileIconProvider) void capture(id, &found) { if provider.Id == id { found = index } })
+    found
+}
+
+fn actionIndex(actions col.Vec<sinty.FileAction>, id String) i32 {
+    var found = -1
+    actions.Each(fn(index i32, entry sinty.FileAction) void capture(id, &found) { if text.Equal(entry.Id, id) { found = index } })
+    found
+}
+
+/// Loads every plugin that is installed and turned on, when its module has an entry for this application.
+fn loadFilesPlugins() void {
+    const folders = media.PluginFolders()
+    var seen = texts.NewList()
+    var index = 0
+    while index < folders.Len() {
+        const names = sinty.FolderNames(folders.At(index))
+        var at = 0
+        while at < names.Len() {
+            const name = names.At(at)
+            at += 1
+            const folder = folders.At(index) + "/" + name
+            if seen.Contains(name) || !gio.FileTest(folder + "/" + name + ".plugin", gio.FileTestExists()) continue
+            seen.Append(text.Copy(name))
+            loadFilesPlugin(folder, name)
+        }
+        index += 1
+    }
+}
+
+fn loadFilesPlugin(folder String, name String) void {
+    const module = folder + "/lib" + name + ".so"
+    if !gio.FileTest(module, gio.FileTestExists()) || !media.IsFilePluginOn(name) return
+    match sinty.LoadFilesPlugin(module) {
+        Ok(made): {
+            const plugin = made else { return }
+            plugin.Activate(pluginContext())
+            plugins.Edit(fn(&s pluginState) void capture(plugin) { s.loaded.Push(plugin.Clone()) })
+        }
+        Err(problem): { sit.Warning("", "Files plugin " + name + " failed to load: " + problem) }
+    }
+}
 
 /// The actions other applications add to the menu of these files.
 fn pluginActionsFor(contentTypes texts.List) col.Vec<sinty.FileAction> {
-    const known = plugins.With(fn(s pluginState) bool { s.loaded })
-    if !known {
-        var pending Option<col.Vec<sinty.FileAction>> = .Some(sinty.LoadFileActions())
-        plugins.Edit(fn(&s pluginState) void capture(&pending) {
-            const read = replace pending with .None else { return }
-            s.actions = read
-            s.loaded = true
-        })
-    }
+    startPlugins()
     plugins.With(fn(s pluginState) col.Vec<sinty.FileAction> capture(contentTypes) {
         var matching = col.NewVec<sinty.FileAction>()
         s.actions.Each(fn(index i32, entry sinty.FileAction) void capture(&matching, contentTypes) {
@@ -34,16 +113,28 @@ fn pluginActionsFor(contentTypes texts.List) col.Vec<sinty.FileAction> {
     })
 }
 
-/// Tells whether the pictures of videos are on; they are, unless the person turned the plugin off.
-fn videoThumbnailsOn() bool {
-    const settings = sinty.SafeSettings("dev.sinty.desktop") else { return true }
-    if settings.GetStrv("enabled-plugins").Contains("video-thumbnails") return true
-    !settings.GetStrv("disabled-plugins").Contains("video-thumbnails")
+/// The plugin that makes the icon of a file, when one does.
+fn iconProviderFor(path String, contentType String) Option<sinty.FileIconProvider> {
+    startPlugins()
+    const providers = plugins.With(fn(s pluginState) col.Vec<sinty.FileIconProvider> {
+        var list = col.NewVec<sinty.FileIconProvider>()
+        s.providers.Each(fn(index i32, provider sinty.FileIconProvider) void capture(&list) {
+            discard index
+            list.Push(provider.Clone())
+        })
+        list
+    })
+    var found Option<sinty.FileIconProvider> = .None
+    providers.Each(fn(index i32, provider sinty.FileIconProvider) void capture(path, contentType, &found) {
+        discard index
+        if found.IsNone() && provider.Matches(path, contentType) { found = .Some(provider.Clone()) }
+    })
+    found
 }
 
 /// Tells whether a file gets its picture from a frame of the video.
 fn hasVideoThumbnail(item FileItem) bool {
     if item.IsFolder || !text.StartsWith(item.ContentType, "video/") return false
     if item.Size > 17592186044416 return false
-    videoThumbnailsOn()
+    media.IsFilePluginOn("video-thumbnails")
 }

@@ -1,0 +1,186 @@
+package filescard
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.json as sjson
+import sit
+import sit.gio as gio
+import std.json as tree
+import std.text
+import texts
+
+struct cardEntry implements col.Cloner<cardEntry> {
+    path String
+    folder bool
+    size i64
+    kind String
+
+    fn Clone(self) cardEntry { cardEntry { path = text.Copy(self.path) folder = self.folder size = self.size kind = text.Copy(self.kind) } }
+}
+
+fn tr(message String) String { i18n.TrIn("singularity-files", message) }
+
+fn showFile(path String) void {
+    const problem = sinty.LaunchDesktopAppWithUri("dev.sinty.files", gio.LocalFileUri(path))
+    if problem != "" { sit.Warning("", "Files card: " + problem) }
+}
+
+fn placeOf(path String) String {
+    const folder = gio.PathDirname(path)
+    const home = gio.HomeDirectory()
+    if folder == home return tr("Home")
+    if text.StartsWith(folder, home + "/") return "~" + texts.Slice(folder, text.ByteLen(home), text.ByteLen(folder))
+    folder
+}
+
+fn entryOf($node tree.Value, parent String) Option<cardEntry> {
+    match node {
+        Object(found): {
+            var object = $found
+            var path = sjson.TakeText(&object, "path", "")
+            const name = sjson.TakeText(&object, "name", "")
+            if path == "" {
+                if name == "" || parent == "" return .None
+                path = gio.BuildFilename(parent, name)
+            }
+            const folder = sjson.TakeBool(&object, "folder", sinty.IsFolder(path))
+            var kind = sjson.TakeText(&object, "type", "")
+            if kind == "" && !folder {
+                const guess = gio.ContentTypeGuess(.Some(path + ""), .None, 0)
+                kind = text.Copy(guess.Mime)
+            }
+            .Some(cardEntry { path = path folder = folder size = sjson.TakeInt(&object, "size", -1) kind = kind })
+        }
+        _: .None
+    }
+}
+
+fn rowFor(entry cardEntry) sit.ListBoxRow {
+    const row = sit.NewListBoxRow()
+    const box = sit.NewBox(.Horizontal, 10)
+    box.SetMarginStart(10)
+    box.SetMarginEnd(10)
+    box.SetMarginTop(6)
+    box.SetMarginBottom(6)
+    const icon = sit.NewImage()
+    if entry.folder { icon.SetFromIconName("folder") } else { icon.SetFromGicon(gio.ContentTypeGetIcon(entry.kind)) }
+    icon.SetPixelSize(32)
+    box.Append(icon)
+    const lines = sit.NewBox(.Vertical, 1)
+    lines.SetHexpand(true)
+    lines.SetValign(.Center)
+    const name = sit.NewLabel(gio.PathBasename(entry.path))
+    name.SetXalign(0.0)
+    name.SetEllipsize(.Middle)
+    lines.Append(name)
+    const place = placeOf(entry.path)
+    var line = text.Copy(place)
+    if !entry.folder && entry.size >= 0 {
+        const size = match u64.From(entry.size) {
+            Ok(found): found
+            Err(_): 0
+        }
+        line = gio.FormatSize(size) + " · " + place
+    }
+    const detail = sit.NewLabel(line)
+    detail.AddCssClass("caption")
+    detail.AddCssClass("dim-label")
+    detail.SetXalign(0.0)
+    detail.SetEllipsize(.Middle)
+    lines.Append(detail)
+    box.Append(lines)
+    row.SetChild(box)
+    row.SetTooltipText(entry.path)
+    row
+}
+
+fn cardNodes($root tree.Value, &total i32) col.Vec<tree.Value> {
+    var nodes = col.NewVec<tree.Value>()
+    match root {
+        Array(found): {
+            takeNodes($found, &nodes)
+            total = nodes.Len()
+        }
+        Object(found): {
+            var object = $found
+            match sjson.TakeArray(&object, "files") {
+                Some(list): {
+                    takeNodes($list, &nodes)
+                    total = match i32.From(sjson.TakeInt(&object, "count", i64.From(nodes.Len()))) {
+                        Ok(count): count
+                        Err(_): nodes.Len()
+                    }
+                }
+                None: {
+                    nodes.Push(.Object($object))
+                    total = 1
+                }
+            }
+        }
+        _: { total = 0 }
+    }
+    nodes
+}
+
+fn takeNodes($list own tree.Array, &nodes col.Vec<tree.Value>) void {
+    var items = $list
+    while true {
+        match items.PopFront() {
+            Some(item): nodes.Push($item)
+            None: { break }
+        }
+    }
+}
+
+/// The card of the files an intent answered with, or .None for an answer that is not one.
+fn buildCard(args String, result String) Option<sit.WidgetRef> {
+    const parsed = tree.Parse(result) else { return .None }
+    var parent = ""
+    match tree.Parse(args) {
+        Ok(value): {
+            match value {
+                Object(found): {
+                    var object = $found
+                    parent = sjson.TakeText(&object, "path", "")
+                }
+                _: {}
+            }
+        }
+        Err(_): {}
+    }
+    var total = 0
+    var nodes = cardNodes($parsed, &total)
+    const list = sit.NewListBox()
+    list.SetSelectionMode(.None)
+    list.AddCssClass("boxed-list")
+    var paths = col.NewVec<String>()
+    while nodes.Len() > 0 && paths.Len() < 6 {
+        const entry = entryOf(nodes.RemoveAt(0), parent) else { continue }
+        list.Append(rowFor(entry))
+        paths.Push(text.Copy(entry.path))
+    }
+    const shown = paths.Len()
+    if shown == 0 {
+        const none = sit.NewLabel(tr("No files"))
+        none.AddCssClass("dim-label")
+        none.SetXalign(0.0)
+        return .Some(none.AsWidget())
+    }
+    const open = if parent != "" { parent + "" } else { gio.PathDirname(col.TextAt(paths, 0)) }
+    discard list.OnRowActivated(fn(row sit.ListBoxRow) void capture($paths) {
+        const index = row.GetIndex()
+        if index >= 0 && index < paths.Len() { showFile(col.TextAt(paths, index)) }
+    })
+    if total <= shown return .Some(list.AsWidget())
+    const box = sit.NewBox(.Vertical, 4)
+    box.Append(list)
+    const left = total - shown
+    const more = sit.NewButtonWithLabel(gio.StrdupPrintf(i18n.TrNIn("singularity-files", "%d more", "%d more", left), [gio.PrintfD(i64.From(left))]))
+    more.SetHasFrame(false)
+    more.SetHalign(.Start)
+    more.AddCssClass("caption")
+    discard more.OnClicked(fn() void capture($open) { showFile(open) })
+    box.Append(more)
+    .Some(box.AsWidget())
+}

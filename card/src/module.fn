@@ -1,0 +1,20 @@
+package filescard
+
+import sinty
+import sinty.i18n as i18n
+import texts
+
+extern c fn ModuleAbi() u32 as sinty_module_abi { 1 }
+
+extern c fn CardEntry(intent *const u8, args *const u8, result *const u8) String as singularity_files_card_new {
+    discard intent
+    var given = ""
+    var answer = ""
+    // SAFETY: the caller passes two texts that end with a zero and live across this call.
+    unsafe {
+        given = texts.TextFromPointer(args)
+        answer = texts.TextFromPointer(result)
+    }
+    i18n.BindDomain("singularity-files", i18n.ProgramLocaleDirectory())
+    sinty.AgentCardHandle(buildCard(given, answer))
+}

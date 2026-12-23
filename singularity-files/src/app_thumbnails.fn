@@ -94,6 +94,13 @@ fn bindThumbnail(image sit.Image, spinner Option<sit.Spinner>, item FileItem, si
     if !prefs().GetBoolean("show-previews") return
     const path = item.Path()
     if path == "" return
+    match iconProviderFor(path, item.ContentType) {
+        Some(provider): {
+            bindProvidedIcon(provider, image, spinner, item, size, compact)
+            return
+        }
+        None: {}
+    }
     const maker = media.FileIconKindOf(path, item.ContentType)
     if maker != .Nothing {
         bindFileIcon(maker, image, spinner, item, size, compact)
@@ -142,16 +149,30 @@ fn bindThumbnail(image sit.Image, spinner Option<sit.Spinner>, item FileItem, si
     })
 }
 
+/// Shows the icon that the module of a plugin makes.
+fn bindProvidedIcon(provider sinty.FileIconProvider, image sit.Image, spinner Option<sit.Spinner>, item FileItem, size i32, compact bool) void {
+    keepJob(image, spinner, item, size, compact)
+    const name = sinty.WidgetKey(image)
+    const kept = item.Clone()
+    provider.LoadIcon(item.Path(), size, fn(texture Option<sit.Texture>) void capture($name, $kept, size, compact) {
+        showMadeIcon(name, kept, texture, size, compact)
+    })
+}
+
+fn showMadeIcon(name String, item FileItem, texture Option<sit.Texture>, size i32, compact bool) void {
+    const picture = texture else { return }
+    const job = jobOf(name) else { return }
+    if job.path != item.Location { return }
+    job.image.SetFromPaintable(decorateThumbnail(picture, item.ContentType, item.Location, compact, size))
+}
+
 /// Shows the icon that a plugin takes from the content of a file.
 fn bindFileIcon(maker media.FileIconKind, image sit.Image, spinner Option<sit.Spinner>, item FileItem, size i32, compact bool) void {
     keepJob(image, spinner, item, size, compact)
     const name = sinty.WidgetKey(image)
     const kept = item.Clone()
     media.LoadFileIcon(maker, item.Path(), size, fn(texture Option<sit.Texture>) void capture($name, $kept, size, compact) {
-        const picture = texture else { return }
-        const job = jobOf(name) else { return }
-        if job.path != kept.Location { return }
-        job.image.SetFromPaintable(decorateThumbnail(picture, kept.ContentType, kept.Location, compact, size))
+        showMadeIcon(name, kept, texture, size, compact)
     })
 }
 

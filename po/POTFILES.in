@@ -27,3 +27,4 @@ singularity-files/src/folder_listing.fn
 singularity-files/src/folder_templates.fn
 singularity-files/src/new_folder_dialog.fn
 data/folder-templates.json.h
+card/src/agent_card.fn

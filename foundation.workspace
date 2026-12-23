@@ -1,2 +1,4 @@
 format foundation.workspace/v1
 member singularity-files singularity-files
+member filescard card library
+member videothumbnails plugins/video-thumbnails library

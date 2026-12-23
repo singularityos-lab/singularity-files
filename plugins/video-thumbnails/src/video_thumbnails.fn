@@ -1,0 +1,74 @@
+package videothumbnails
+
+import sinty
+import sinty.media as media
+import sit
+import sit.gio as gio
+import std.text
+
+fn maxPixels() i32 { 512 }
+
+fn maxFileBytes() u64 { 17592186044416 }
+
+struct pluginState {
+    context Option<sinty.FilesPluginContext>
+}
+
+@threadlocal
+var plugin pluginState = pluginState { context = .None }
+
+fn newVideoThumbnailsPlugin() sinty.FilesPlugin {
+    const provider = newVideoIconProvider()
+    const taken = provider.Clone()
+    sinty.NewFilesPlugin(
+        fn(context sinty.FilesPluginContext) void capture($provider) {
+            var given Option<sinty.FilesPluginContext> = .Some(context.Clone())
+            plugin.Edit(fn(&state pluginState) void capture(&given) { state.context = replace given with .None })
+            context.AddFileIconProvider(provider)
+        },
+        fn() void capture($taken) {
+            const held = plugin.Edit(fn(&state pluginState) Option<sinty.FilesPluginContext> {
+                const taken = replace state.context with .None
+                taken
+            })
+            const context = held else { return }
+            context.RemoveFileIconProvider(taken)
+        }
+    )
+}
+
+fn newVideoIconProvider() sinty.FileIconProvider {
+    sinty.NewFileIconProvider(
+        fn(path String, contentType String) bool { matchesVideo(path, contentType) },
+        fn(path String, size i32, done sinty.Callback<Option<sit.Texture>>) void { loadVideoIcon(path, size, done) }
+    )
+}
+
+fn matchesVideo(path String, contentType String) bool {
+    if contentType == "" || path == "" return false
+    match sinty.SafeSettings("dev.sinty.files") {
+        Some(settings): { if !settings.GetBoolean("show-previews") return false }
+        None: {}
+    }
+    text.StartsWith(contentType, "video/")
+}
+
+fn pixelsFor(size i32) i32 {
+    const doubled = size * 2
+    if doubled < 64 return 64
+    if doubled > maxPixels() return maxPixels()
+    doubled
+}
+
+fn loadVideoIcon(path String, size i32, done sinty.Callback<Option<sit.Texture>>) void {
+    const facts = gio.Stat(path) else {
+        done.Call(.None)
+        return
+    }
+    if facts.Size > maxFileBytes() {
+        done.Call(.None)
+        return
+    }
+    const answer = done.Clone()
+    discard media.LoadThumbnail(path, pixelsFor(size), fn(texture Option<sit.Texture>) void capture($answer) { answer.Call(texture) })
+}

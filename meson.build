@@ -133,6 +133,56 @@ else
   )
 endif
 
+foundation_card = get_option('foundation_card')
+
+if not get_option('legacy_vala') and foundation_card == ''
+  card_bundle = custom_target('card-bundle',
+    output: 'card-bundle',
+    command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'card',
+              '--backend', 'llvm', '--kind', 'shared', '-o', '@OUTPUT@'],
+    build_always_stale: true
+  )
+  custom_target('card-module',
+    input: card_bundle,
+    output: 'libsingularity-files-card.so',
+    command: ['cp', '@INPUT@' / 'lib' / 'libsingularity_files_card.so', '@OUTPUT@'],
+    build_by_default: true,
+    install: true,
+    install_dir: get_option('libdir') / 'singularity' / 'cards'
+  )
+elif not get_option('legacy_vala')
+  install_data(foundation_card,
+    rename: 'libsingularity-files-card.so',
+    install_mode: 'rwxr-xr-x',
+    install_dir: get_option('libdir') / 'singularity' / 'cards'
+  )
+endif
+
+foundation_video_thumbnails = get_option('foundation_video_thumbnails')
+
+if not get_option('legacy_vala') and foundation_video_thumbnails == ''
+  video_thumbnails_bundle = custom_target('video_thumbnails-bundle',
+    output: 'video_thumbnails-bundle',
+    command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'plugins' / 'video-thumbnails',
+              '--backend', 'llvm', '--kind', 'shared', '-o', '@OUTPUT@'],
+    build_always_stale: true
+  )
+  custom_target('video_thumbnails-module',
+    input: video_thumbnails_bundle,
+    output: 'libvideo-thumbnails.so',
+    command: ['cp', '@INPUT@' / 'lib' / 'libvideo_thumbnails.so', '@OUTPUT@'],
+    build_by_default: true,
+    install: true,
+    install_dir: get_option('libdir') / 'singularity' / 'plugins' / 'video-thumbnails'
+  )
+elif not get_option('legacy_vala')
+  install_data(foundation_video_thumbnails,
+    rename: 'libvideo-thumbnails.so',
+    install_mode: 'rwxr-xr-x',
+    install_dir: get_option('libdir') / 'singularity' / 'plugins' / 'video-thumbnails'
+  )
+endif
+
 install_data('card/dev.sinty.files.card',
   install_dir: get_option('datadir') / 'singularity' / 'cards'
 )

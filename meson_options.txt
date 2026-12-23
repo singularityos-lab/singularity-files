@@ -4,3 +4,7 @@ option('foundation_binary', type: 'string', value: '',
   description: 'Install this Foundation build of Files')
 option('legacy_vala', type: 'boolean', value: false,
   description: 'Build the legacy Vala implementation for comparison')
+option('foundation_card', type: 'string', value: '',
+  description: 'Install this Foundation build of the agent card')
+option('foundation_video_thumbnails', type: 'string', value: '',
+  description: 'Install this Foundation build of the video thumbnails plugin')

@@ -57,5 +57,5 @@ fn addLiveShareItems(menu sinty.ContextMenu, widget sit.Widget, item FileItem) v
 fn copyLinkFiles(files texts.List) void {
     if files.Len() == 0 { return }
     const parent = nativeWindow() else { return }
-    services.Share(parent, services.ShareContentForFiles(files))
+    discard services.CopyShareLink(parent, files)
 }
