@@ -490,11 +490,11 @@ fn reloadCloud() void {
         drive, fn(&used services.CloudDrive) Result<col.Vec<services.CloudEntry>, services.CloudError> capture($folder, $token) {
             used.List(folder, token)
         }, fn(used services.CloudDrive, $answer Result<col.Vec<services.CloudEntry>, services.CloudError>) void capture(generation) {
-            if cloudGeneration() != generation { return }
-            cloud.Edit(fn(&s cloudState) void capture(used) { s.drive = .Some(used.Clone()) })
+            const current = cloudGeneration() == generation
+            if current { cloud.Edit(fn(&s cloudState) void capture(used) { s.drive = .Some(used.Clone()) }) }
             match answer {
-                Ok(entries): showCloudFolder($entries)
-                Err(problem): showCloudError(problem)
+                Ok(entries): { if current { showCloudFolder($entries) } }
+                Err(problem): { if current { showCloudError(problem) } }
             }
         }
     )
@@ -991,7 +991,7 @@ fn uploadAll(&drive services.CloudDrive, folder String, files texts.List, token 
             continue
         }
         match drive.Upload(folder, name, file, token, ignoreProgress) {
-            Ok(_): { answer.done += 1 }
+            Ok: { answer.done += 1 }
             Err(problem): {
                 answer.failed.Append($name)
                 answer.problems.Push($problem)
@@ -1232,7 +1232,7 @@ fn deleteCloudEntries(entries col.Vec<services.CloudEntry>) void {
             const entry = col.At(wanted, index)
             index += 1
             match used.Delete(entry) {
-                Ok(_): { answer.done += 1 }
+                Ok: { answer.done += 1 }
                 Err(problem): {
                     answer.failed.Append(text.Copy(entry.Name))
                     answer.problems.Push($problem)

@@ -54,7 +54,10 @@ fn droppedFiles(value sit.ContentValue) texts.List {
     var found = texts.NewList()
     if value.Holds("GdkFileList") {
         const files = value.GetFiles()
-        for file in files { found.Append(locationOf(file)) }
+        for at in range(0, files.Len(), 1) {
+            const file = files.At(at, fn(item String) String { text.Copy(item) }) else { break }
+            found.Append(locationOf(file))
+        }
         return found
     }
     if value.Holds("GFile") {

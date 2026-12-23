@@ -95,8 +95,8 @@ fn itemName(key u64) String { format.U64(key) }
 /// Gives an item its number and keeps it for the rows that show it.
 fn keepItem($item FileItem) u64 {
     const key = lastItemKey.Edit(fn(&last u64) u64 {
-        last += 1
-        const key = last
+        const key u64 = last + 1
+        last = key
         key
     })
     var held = item
