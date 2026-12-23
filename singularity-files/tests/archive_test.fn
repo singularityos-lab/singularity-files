@@ -118,8 +118,7 @@ fn bytesOf(values String) own bytes.Bytes {
     var index = 0
     while index < parts.Len() {
         const value = texts.ParseUnsigned(parts.At(index), 16, 8) else { panic("bad byte") }
-        const one = u8.From(value) else { panic("bad byte") }
-        builder.WriteByte(one) else { panic("no memory") }
+        builder.WriteByte(value) else { panic("no memory") }
         index += 1
     }
     const finished = builder.Finish() else { panic("no memory") }
