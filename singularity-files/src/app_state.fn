@@ -15,9 +15,7 @@ struct FilesUi {
     Store sit.ListStore
     Selection sit.MultiSelection
     Columns sit.ColumnView
-    ListScroll sit.ScrolledWindow
     Grid sit.GridView
-    GridScroll sit.ScrolledWindow
     EmptyHolder sit.Box
     Browser sinty.ColumnBrowser
     DisksBox sit.FlowBox

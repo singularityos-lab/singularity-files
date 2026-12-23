@@ -37,7 +37,7 @@ extern c fn nativeUserId() u32 as geteuid
 
 fn personId() u32 {
     // SAFETY: geteuid takes nothing and cannot fail.
-    unsafe { nativeUserId() }
+    unsafe { return nativeUserId() }
 }
 
 fn homeTrash() String { gio.BuildFilename(gio.XdgUserDataDir(), "Trash") }

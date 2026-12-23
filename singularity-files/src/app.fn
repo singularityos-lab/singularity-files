@@ -246,6 +246,10 @@ fn applicationId(args [String]) String {
 
 fn main(args [String]) i32 {
     i18n.SetLocale("singularity-files", i18n.ProgramLocaleDirectory())
+    match sinty.NewAppOptions("singularity-files").Settle(args) {
+        Some(status): { return status }
+        None: {}
+    }
     sinty.RunApp<filesApp>(applicationId(args), "singularity-files", tr("Files"), false, args, fn(host sinty.AppHost) filesApp {
         filesApp { host = host }
     })

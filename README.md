@@ -9,7 +9,7 @@ A file manager for the Singularity Desktop.
 ## Requirements
 
 - [Meson](https://mesonbuild.com/) ≥ 1.0
-- Foundation SDK 1.7.0
+- Foundation SDK
 - [sit](https://github.com/singularityos-lab/sit) and [libsinty](https://github.com/singularityos-lab/libsinty)
 - libarchive 3.4 or newer (`libarchive-dev`)
 

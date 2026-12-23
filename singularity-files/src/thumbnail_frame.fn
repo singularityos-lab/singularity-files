@@ -12,12 +12,12 @@ extern c fn nativeSine(value f64) f64 as sin
 
 fn cosine(value f64) f64 {
     // SAFETY: cos reads its argument only.
-    unsafe { nativeCosine(value) }
+    unsafe { return nativeCosine(value) }
 }
 
 fn sine(value f64) f64 {
     // SAFETY: sin reads its argument only.
-    unsafe { nativeSine(value) }
+    unsafe { return nativeSine(value) }
 }
 
 enum ThumbnailStyle {

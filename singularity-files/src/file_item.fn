@@ -96,7 +96,8 @@ fn itemName(key u64) String { format.U64(key) }
 fn keepItem($item FileItem) u64 {
     const key = lastItemKey.Edit(fn(&last u64) u64 {
         last += 1
-        last
+        const key = last
+        key
     })
     var held = item
     held.Key = key
@@ -180,10 +181,10 @@ fn userNameOf(uid u32) String {
 
 /// The icon of an item as the current icon theme shows it.
 fn itemIcon(item FileItem) gio.Icon {
-    if item.IconName != "" return gio.NewThemedIcon(item.IconName)
+    if item.IconName != "" return .Themed(gio.NewThemedIcon(item.IconName))
     if item.IsFolder {
         const special = specialFolderIcon(item.Path())
-        if special != "" return gio.NewThemedIconWithDefaultFallbacks(special)
+        if special != "" return .Themed(gio.NewThemedIconWithDefaultFallbacks(special))
     }
     gio.ContentTypeGetIcon(item.ContentType)
 }

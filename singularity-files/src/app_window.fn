@@ -327,15 +327,18 @@ fn fillPlaces(places sit.Box) void {
 /// Lists the devices again when a volume or the health of a drive changes.
 fn watchVolumes() void {
     const first = volumesWatched.Edit(fn(&watched bool) bool {
-        const before = watched
+        const first = !watched
         watched = true
-        !before
+        first
     })
     if !first { return }
     discard services.VolumeMonitorDefault().OnChanged(fn() void {
         if pickerActive() { rebuildPickerDevices() } else { rebuildDevices() }
     })
-    if !pickerActive() { discard services.WatchDriveHealth(fn() void { rebuildDevices() }) }
+    if !pickerActive() { discard services.WatchDriveHealth(fn(change services.DriveHealthChange) void {
+        discard change
+        rebuildDevices()
+    }) }
 }
 
 fn buildSidebar(window sinty.AppWindow, bookmarks sit.Box, devices sit.Box) sit.Box {
@@ -415,9 +418,9 @@ fn firstFolder() String {
 fn ownMenuName(host sinty.AppHost) void {
     const bus = sinty.SessionBus() else { return }
     const first = menuNameOwned.Edit(fn(&owned bool) bool {
-        const before = owned
+        const first = !owned
         owned = true
-        !before
+        first
     })
     if first { discard bus.OwnNameWith(host.Application.Id(), 0, fn() void {}) }
 }
@@ -452,7 +455,7 @@ fn showWindow(host sinty.AppHost) sinty.AppWindow {
     const places = buildSidebar(window, bookmarks, devices)
     keepUi(FilesUi {
         Host = host Window = window Views = files.stack Store = files.store Selection = files.selection
-        Columns = files.list.Columns() ListScroll = files.list.Root Grid = files.grid.Grid() GridScroll = files.grid.Root
+        Columns = files.list.Columns() Grid = files.grid.Grid()
         EmptyHolder = files.empty Browser = files.browser DisksBox = files.disks PathBar = bar.path.bar PathStack = bar.path.stack
         PathEntry = bar.path.entry SearchEntry = bar.path.search Completions = bar.path.completions CompletionList = bar.path.list
         SearchButton = bar.find BackButton = bar.back ForwardButton = bar.forward ShareButton = tools.share
@@ -474,7 +477,7 @@ fn showWindow(host sinty.AppHost) sinty.AppWindow {
     window.Window.AddController(keys)
     if !openPendingShare() { navigateUser(firstFolder()) }
     if !picker { openStartArchive() }
-    if picker && isSaveMode() { window.ContentArea.Append(nameLine(entry)) }
+    if picker && isSaveMode() { window.ContentArea().Append(nameLine(entry)) }
     window.Present()
     if isPortal() { attachPortalParent(window.Window) }
     if picker && isSaveMode() { discard entry.GrabFocus() }
@@ -491,7 +494,8 @@ fn resetWindowState() void {
 
 fn attachPortalParent(window sit.Window) void {
     const parent = portalParent()
-    const surface = window.GetSurface() else { return }
+    const native = window.GetNative() else { return }
+    const surface = native.GetSurface() else { return }
     const toplevel = surface.AsToplevel() else { return }
     toplevel.SetApplicationId("dev.sinty.files")
     if text.StartsWith(parent, "wayland:") {

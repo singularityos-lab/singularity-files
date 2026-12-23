@@ -95,7 +95,7 @@ fn setActiveAccount(id String) void {
         s.active = text.Copy(id)
         copyRows(s.rows)
     })
-    rows.Each(fn(key String, row sinty.SidebarRow) void capture(id) { row.SetActive(key == id) })
+    rows.Each(fn(key String, row sinty.SidebarRow) void capture(id) { row.SetActive(text.Equal(key, id)) })
 }
 
 fn copyRows(rows col.Map<sinty.SidebarRow>) col.Map<sinty.SidebarRow> {
@@ -171,7 +171,7 @@ fn accountRow(account sinty.Account, drive Option<services.CloudMount>) sit.Widg
 fn keepAccountRow(id String, row sinty.SidebarRow) void {
     const active = locations.Edit(fn(&s locationsState) bool capture(id, row) {
         s.rows.Set(id, row)
-        s.active == id
+        text.Equal(s.active, id)
     })
     row.SetActive(active)
 }

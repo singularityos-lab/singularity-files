@@ -46,7 +46,7 @@ fn attachFileDrag(widget sit.Widget) void {
         discard y
         const item = rowItem(source) else { return .None }
         const uri = item.Uri()
-        const files = sit.NewContentProviderForValue(sit.ContentValueOfFiles([uri]))
+        const files = sit.NewContentProviderForValue(sit.ContentValueOfFiles([text.Copy(uri)]))
         const list = sit.NewContentProviderForBytes("text/uri-list", $bytes.FromText(uri + "\r\n"))
         const plain = sit.NewContentProviderForBytes("text/plain", $bytes.FromText(uri))
         .Some(sit.NewContentProviderUnion([files, list, plain]))
@@ -117,7 +117,7 @@ fn authorFactory() sit.SignalListItemFactory {
     factory
 }
 
-fn textFactory(align sit.Align, start i32, end i32, dim bool, shorten bool, value fn(FileItem) String) sit.SignalListItemFactory {
+fn textFactory(align sit.Align, start i32, end i32, dim bool, shorten bool, $value fn(FileItem) String) sit.SignalListItemFactory {
     const factory = sit.NewSignalListItemFactory()
     discard factory.OnSetup(fn(row sit.ListItem) void capture(align, start, end, dim, shorten) {
         const label = sit.NewLabel("")
@@ -128,7 +128,7 @@ fn textFactory(align sit.Align, start i32, end i32, dim bool, shorten bool, valu
         if dim { label.AddCssClass("dim-label") }
         row.SetChild(label)
     })
-    discard factory.OnBind(fn(row sit.ListItem) void capture(value) {
+    discard factory.OnBind(fn(row sit.ListItem) void capture($value) {
         const item = listItemOf(row) else { return }
         const child = row.GetChild() else { return }
         const label = child.AsLabel() else { return }
@@ -166,8 +166,8 @@ fn orderOf(value i32) sit.Ordering {
     .Equal
 }
 
-fn itemSorter(compare fn(FileItem, FileItem) i32) sit.CustomSorter {
-    sit.NewCustomSorter(fn(a sit.ModelItem, b sit.ModelItem) sit.Ordering capture(compare) {
+fn itemSorter($compare fn(FileItem, FileItem) i32) sit.CustomSorter {
+    sit.NewCustomSorter(fn(a sit.ModelItem, b sit.ModelItem) sit.Ordering capture($compare) {
         const first = itemOf(keyOf(a)) else { return .Equal }
         const second = itemOf(keyOf(b)) else { return .Equal }
         orderOf(compare(first, second))

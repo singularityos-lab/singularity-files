@@ -127,7 +127,7 @@ fn startInlineRename(item FileItem) void {
     const focus = sit.NewEventControllerFocus()
     const name = sinty.WidgetKey(entry)
     discard focus.OnLeave(fn() void capture($name) {
-        const mine = renaming.With(fn(held Option<inlineRename>) bool capture(name) { renamesIn(held, name) })
+        const mine = renaming.With(fn(held renameSlot) bool capture(name) { renamesIn(held.change, name) })
         if mine { commitInlineRename() }
     })
     entry.AddController(focus)

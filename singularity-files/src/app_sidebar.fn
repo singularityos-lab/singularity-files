@@ -54,11 +54,7 @@ fn droppedFiles(value sit.ContentValue) texts.List {
     var found = texts.NewList()
     if value.Holds("GdkFileList") {
         const files = value.GetFiles()
-        var index = 0
-        while index < files.Len() {
-            files.Visit(index, fn(file String) void capture(&found) { found.Append(locationOf(file)) })
-            index += 1
-        }
+        for file in files { found.Append(locationOf(file)) }
         return found
     }
     if value.Holds("GFile") {
@@ -295,7 +291,7 @@ fn addBookmarkButton(box sit.Box, name String, path String) void {
     box.Append(button)
 }
 
-fn pointMenu(menu sinty.ContextMenu, x f64, y f64) void { menu.PointAt(i32.Truncate(x), i32.Truncate(y)) }
+fn pointMenu(menu sinty.ContextMenu, x f64, y f64) void { menu.PointAt(sinty.TruncateToInt(x), sinty.TruncateToInt(y)) }
 
 fn watchBookmarks() void {
     const file = bookmarksFile()
@@ -621,29 +617,35 @@ fn deviceForPath(path String) String {
     var device = ""
     monitor.Volumes().Each(fn(index i32, volume services.Volume) void capture(&device, path) {
         discard index
-        if volume.MountPoint == path { device = text.Copy(volume.Device) }
+        if text.Equal(volume.MountPoint, path) { device = text.Copy(volume.Device) }
     })
     device
 }
 
 fn showDriveHealth(card sit.Box, button sit.Button, device String) void {
     services.DriveHealthLookup(device, fn(found Option<services.DriveHealth>) void capture(card, button) {
-        const health = found else { return }
-        if !health.Troubled() return
-        const line = sit.NewBox(.Horizontal, 4)
-        line.SetHalign(.Center)
-        const mark = sit.NewImageFromIconName(health.IconName())
-        mark.SetPixelSize(16)
-        const tone = conditionClass(health)
-        mark.AddCssClass(tone)
-        line.Append(mark)
-        const label = sit.NewLabel(if tone == "error" { tr("Failing") } else { tr("Worn") })
-        label.AddCssClass(tone)
-        label.AddCssClass("caption")
-        line.Append(label)
-        card.Append(line)
-        button.SetTooltipText(health.Summary() + "\n" + health.Explain())
+        match found {
+            Some(health): showTrouble(card, button, health)
+            None: {}
+        }
     })
+}
+
+fn showTrouble(card sit.Box, button sit.Button, health services.DriveHealth) void {
+    if !health.Troubled() return
+    const line = sit.NewBox(.Horizontal, 4)
+    line.SetHalign(.Center)
+    const mark = sit.NewImageFromIconName(health.IconName())
+    mark.SetPixelSize(16)
+    const tone = conditionClass(health)
+    mark.AddCssClass(tone)
+    line.Append(mark)
+    const label = sit.NewLabel(if tone == "error" { tr("Failing") } else { tr("Worn") })
+    label.AddCssClass(tone)
+    label.AddCssClass("caption")
+    line.Append(label)
+    card.Append(line)
+    button.SetTooltipText(health.Summary() + "\n" + health.Explain())
 }
 
 /// Shows every disk as a card.
@@ -670,7 +672,7 @@ fn showDisksPage() void {
             return
         }
         const wanted = copyVolume(entry.volume) else { return }
-        addVolumeCard(ui.DisksBox, entry.name, entry.icon, wanted)
+        addVolumeCard(ui.DisksBox, entry.name, entry.icon, $wanted)
     })
     ui.Views.SetVisibleChildName("disks")
 }

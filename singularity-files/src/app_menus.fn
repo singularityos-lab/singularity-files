@@ -185,7 +185,7 @@ fn saveAsFolderTemplate(folder String) void {
         const shown = text.Copy(name)
         discard sinty.RunWithResult<String>(fn() String capture($from, $into, withFiles) {
             match saveTemplate(from, into, withFiles) {
-                Ok: ""
+                Ok(_): ""
                 Err(problem): text.Copy(problem.Message)
             }
         }, fn(problem String) void capture($shown) {
@@ -294,7 +294,7 @@ fn addFileItems(menu sinty.ContextMenu, widget sit.Widget, item FileItem) void {
             const path = text.Copy(trashed)
             discard sinty.RunWithResult<String>(fn() String capture($path) {
                 match gio.FileTrash(path) {
-                    Ok: ""
+                    Ok(_): ""
                     Err(problem): text.Copy(problem.Message)
                 }
             }, fn(problem String) void {

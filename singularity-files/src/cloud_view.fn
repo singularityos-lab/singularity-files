@@ -141,12 +141,12 @@ fn fillCloudStore(ui cloudUi, entries col.Vec<services.CloudEntry>) void {
     const count = u32.From(length) else { return }
     ui.store.SpliceWith(0, ui.store.GetNItems(), count, fn(position u32) sit.ModelItem capture(keys) {
         const at = i32.From(position) else { return .None }
-        .Key(col.At(keys, at))
+        .Key(keyAt(keys, at))
     })
     cloud.Edit(fn(&s cloudState) void capture(old) {
         var index = 0
         while index < old.Len() {
-            discard s.entries.Remove(format.U64(col.At(old, index)))
+            discard s.entries.Remove(format.U64(keyAt(old, index)))
             index += 1
         }
     })
@@ -401,7 +401,7 @@ fn openCloudFolders(account sinty.Account, below col.Vec<cloudStep>) void {
         None: {}
     }
     discard sinty.RunForResult<Option<services.CloudDrive>>(fn() Option<services.CloudDrive> capture($id) { services.CloudDriveForAccount(id) },
-        fn(found Option<services.CloudDrive>) void capture(generation) { showCloudDrive(found, generation) })
+        fn($found Option<services.CloudDrive>) void capture(generation) { showCloudDrive(found, generation) })
 }
 
 fn showCloudDrive(found Option<services.CloudDrive>, generation u64) void {
@@ -684,7 +684,7 @@ fn cloudNameFactory() sit.SignalListItemFactory {
     factory
 }
 
-fn cloudTextFactory(dim bool, value fn(services.CloudEntry) String) sit.SignalListItemFactory {
+fn cloudTextFactory(dim bool, $value fn(services.CloudEntry) String) sit.SignalListItemFactory {
     const factory = sit.NewSignalListItemFactory()
     discard factory.OnSetup(fn(row sit.ListItem) void capture(dim) {
         const label = sit.NewLabel("")
@@ -692,7 +692,7 @@ fn cloudTextFactory(dim bool, value fn(services.CloudEntry) String) sit.SignalLi
         if dim { label.AddCssClass("dim-label") }
         row.SetChild(label)
     })
-    discard factory.OnBind(fn(row sit.ListItem) void capture(value) {
+    discard factory.OnBind(fn(row sit.ListItem) void capture($value) {
         const entry = cloudEntryOf(cloudItemKey(row)) else { return }
         const child = row.GetChild() else { return }
         const label = child.AsLabel() else { return }
@@ -810,7 +810,7 @@ fn selectForCloudMenu(key u64) void {
     const keys = storeKeys(ui.store)
     var index = 0
     while index < keys.Len() {
-        if col.At(keys, index) == key {
+        if keyAt(keys, index) == key {
             const position = u32.From(index) else { return }
             if !ui.selection.IsSelected(position) { discard ui.selection.SelectItem(position, true) }
             return
@@ -827,7 +827,7 @@ fn selectedCloudEntries() col.Vec<services.CloudEntry> {
     while index < keys.Len() {
         const position = u32.From(index) else { return found }
         if ui.selection.IsSelected(position) {
-            match cloudEntryOf(col.At(keys, index)) {
+            match cloudEntryOf(keyAt(keys, index)) {
                 Some(entry): found.Push($entry)
                 None: {}
             }
@@ -911,7 +911,7 @@ fn cloudKeyPressed(value u32, modifiers u32) bool {
 fn showCloudItemMenu(widget sit.Widget, key u64, x f64, y f64) void {
     const entry = cloudEntryOf(key) else { return }
     const menu = sinty.NewContextMenu(widget)
-    menu.PointAt(i32.Truncate(x), i32.Truncate(y))
+    menu.PointAt(sinty.TruncateToInt(x), sinty.TruncateToInt(y))
     var targets = selectedCloudEntries()
     if targets.Len() <= 1 {
         const opened = entry.Clone()
@@ -934,7 +934,7 @@ fn showCloudItemMenu(widget sit.Widget, key u64, x f64, y f64) void {
 fn showCloudMenu(widget sit.Widget, x f64, y f64) void {
     if !cloudDrive().IsSome() { return }
     const menu = sinty.NewContextMenu(widget)
-    menu.PointAt(i32.Truncate(x), i32.Truncate(y))
+    menu.PointAt(sinty.TruncateToInt(x), sinty.TruncateToInt(y))
     menu.AddItem(tr("New Folder…"), "folder-new-symbolic", fn() void { askCloudFolder() })
     menu.AddItem(tr("Upload…"), "document-send-symbolic", fn() void { chooseCloudUpload() })
     menu.AddSeparator()
@@ -987,13 +987,13 @@ fn uploadAll(&drive services.CloudDrive, folder String, files texts.List, token 
         index += 1
         const name = gio.PathBasename(file)
         if isAddress(file) || !gio.FileTest(file, gio.FileTestIsRegular()) {
-            answer.skipped.Append(name)
+            answer.skipped.Append($name)
             continue
         }
         match drive.Upload(folder, name, file, token, ignoreProgress) {
-            Ok: { answer.done += 1 }
+            Ok(_): { answer.done += 1 }
             Err(problem): {
-                answer.failed.Append(name)
+                answer.failed.Append($name)
                 answer.problems.Push($problem)
             }
         }
@@ -1067,10 +1067,13 @@ fn runCloud(
     discard services.RunOnCloud<Result<void, services.CloudError>>(
         drive, $work, fn(used services.CloudDrive, $answer Result<void, services.CloudError>) void capture($said, $done) {
             discard used.IsMounted()
-            const ok = answer.IsOk()
+            var ok = true
             match answer {
                 Ok: {}
-                Err(problem): reportCloud(said, problem)
+                Err(problem): {
+                    ok = false
+                    reportCloud(said, problem)
+                }
             }
             done(ok)
             setCloudBusy(false)
@@ -1229,7 +1232,7 @@ fn deleteCloudEntries(entries col.Vec<services.CloudEntry>) void {
             const entry = col.At(wanted, index)
             index += 1
             match used.Delete(entry) {
-                Ok: { answer.done += 1 }
+                Ok(_): { answer.done += 1 }
                 Err(problem): {
                     answer.failed.Append(text.Copy(entry.Name))
                     answer.problems.Push($problem)
