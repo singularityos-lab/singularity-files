@@ -1,0 +1,61 @@
+package main
+
+import sinty
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// The window share sheets open on, when it is on screen.
+fn mappedWindow() Option<sit.Window> {
+    const window = nativeWindow() else { return .None }
+    if window.GetMapped() { .Some(window) } else { .None }
+}
+
+fn shareFiles(files texts.List) void {
+    if files.Len() == 0 { return }
+    const content = services.ShareContentForFiles(files)
+    match mappedWindow() {
+        Some(parent): services.Share(parent, content)
+        None: {
+            const application Option<sit.Application> = match shownUi() {
+                Some(ui): .Some(ui.Host.Application.Native)
+                None: .None
+            }
+            services.ShareWithoutWindow(application, content)
+        }
+    }
+}
+
+fn shareLive(path String, readOnly bool, anchor sit.Widget) void {
+    const shared = services.HostSharedFolder(path, readOnly, "")
+    const name = gio.PathBasename(path)
+    shared.Invite(anchor, fn(person services.CollabPerson) void capture($name) {
+        showToast(gio.StrdupPrintf(tr("Sharing %s with %s"), [gio.PrintfS(name), gio.PrintfS(person.Name)]))
+    })
+}
+
+/// Adds the lines that share a folder live, or stop sharing it.
+fn addLiveShareItems(menu sinty.ContextMenu, widget sit.Widget, item FileItem) void {
+    const path = item.Path()
+    match services.SharedFolderHosting(path) {
+        Some(live): {
+            menu.AddItem(tr("Stop Sharing Live"), "system-users-symbolic", fn() void capture(live) { live.Stop() })
+            return
+        }
+        None: {}
+    }
+    if cloudCovers(menuTargetFiles(item)) { return }
+    const anchor = widget.AsWidget()
+    const first = text.Copy(path)
+    const second = text.Copy(path)
+    menu.AddItem(tr("Share Live…"), "system-users-symbolic", fn() void capture($first, anchor) { shareLive(first, false, anchor) })
+    menu.AddItem(tr("Share Live to View…"), "system-users-symbolic", fn() void capture($second, anchor) { shareLive(second, true, anchor) })
+}
+
+fn copyLinkFiles(files texts.List) void {
+    if files.Len() == 0 { return }
+    const parent = nativeWindow() else { return }
+    services.Share(parent, services.ShareContentForFiles(files))
+}

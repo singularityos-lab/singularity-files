@@ -51,6 +51,14 @@ fn newCloudSection() sit.Box {
         rebuildLocations()
         rebuildBookmarks()
     })
+    discard services.OnSharedFolderAdded(fn(folder services.SharedFolder) void {
+        discard folder.Hosting()
+        rebuildLocations()
+    })
+    discard services.OnSharedFolderRemoved(fn(folder services.SharedFolder) void {
+        discard folder.Hosting()
+        rebuildLocations()
+    })
     manager.Load(fn() void {
         rebuildLocations()
         services.CloudMountsDefault().Load()
@@ -76,6 +84,7 @@ fn hasDrive(account sinty.Account) bool {
     const dav = endpointOf(account, "webdav") != ""
     const api = endpointOf(account, "files-api")
     if api == "google-drive" || api == "onedrive" { return true }
+    if api == "sinty-cloud" { return endpointOf(account, "sinty-cloud") != "" }
     (api == "webdav" || api == "") && dav
 }
 
@@ -243,6 +252,38 @@ fn openMountOf(account sinty.Account) void {
         }
         None: openCloudAccount(account)
     }
+}
+
+/// Lists the folders that other people share with this person.
+fn appendSharedRows(section sit.Box) void {
+    const folders = services.SharedFolders()
+    var any = false
+    var index = 0
+    while index < folders.Len() {
+        const folder = col.At(folders, index)
+        index += 1
+        if folder.Hosting() { continue }
+        const account = folder.Account() else { continue }
+        if !any {
+            section.Append(sinty.NewSidebarSectionLabel(tr("Shared With Me")))
+            any = true
+        }
+        section.Append(sharedRow(folder, account).Button)
+    }
+}
+
+fn sharedRow(folder services.SharedFolder, account sinty.Account) sinty.SidebarRow {
+    const row = sinty.NewSidebarRow("folder-remote-symbolic", folder.Title())
+    row.Button.SetHexpand(true)
+    const pattern = if folder.ReadOnly() { tr("Shared by %s to view") } else { tr("Shared by %s") }
+    row.Button.SetTooltipText(gio.StrdupPrintf(pattern, [gio.PrintfS(folder.Owner())]))
+    const kept = account.Clone()
+    discard row.Button.OnClicked(fn() void capture($kept) {
+        setActiveAccount(kept.Id())
+        openCloudAccount(kept)
+    })
+    keepAccountRow(account.Id(), row)
+    row
 }
 
 fn rebuildLocations() void {

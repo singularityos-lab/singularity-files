@@ -1,0 +1,30 @@
+package main
+
+import sit
+
+fn filesCss() String {
+    ".files-ops-banner { background-color: alpha(@text_color, 0.06); border-radius: 10px; padding: 6px 10px; " +
+        "box-shadow: 0 -1px 4px alpha(black, 0.08); }\n" +
+        ".files-ops-progress { min-height: 10px; min-width: 120px; }\n" +
+        ".files-ops-progress > trough { min-height: 10px; border-radius: 999px; background-color: alpha(@text_color, 0.15); }\n" +
+        ".files-ops-progress > trough > progress { min-height: 10px; border-radius: 999px; background-color: @accent_bg_color; " +
+        "background-image: none; }\n" +
+        ".files-conflict-card { padding: 12px; border-radius: 14px; background-color: alpha(@window_fg_color, 0.05); }\n" +
+        ".files-conflict-preview { border-radius: 10px; background-color: alpha(@window_fg_color, 0.04); }\n" +
+        ".files-conflict-badge { padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: bold; " +
+        "background-color: alpha(@accent_bg_color, 0.18); color: @accent_color; }\n" +
+        ".files-cloud-line > .singularity-sidebar-row { padding-right: 4px; }\n" +
+        ".files-cloud-eject { padding: 4px; min-width: 24px; min-height: 24px; border-radius: 8px; }\n" +
+        ".files-template-card { border-radius: 12px; padding: 0; }\n" +
+        ".files-template-body { border-radius: 12px; padding: 12px 4px 10px 4px; }\n" +
+        ".files-template-card:checked > .files-template-body { background-color: alpha(@accent_color, 0.14); " +
+        "box-shadow: inset 0 0 0 2px @accent_color; }\n" +
+        ".files-template-card:checked label { color: @text_color; }\n"
+}
+
+fn addFilesStyle() void {
+    const display = sit.DisplayGetDefault() else { return }
+    const provider = sit.NewCssProvider()
+    provider.LoadFromString(filesCss())
+    sit.StyleContextAddProviderForDisplay(display, provider, sit.StyleProviderPriorityApplication())
+}

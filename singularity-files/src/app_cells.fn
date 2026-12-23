@@ -3,12 +3,15 @@ package main
 import sinty
 import sinty.collections as col
 import sit
+import std.text
 
 struct cellAvatar implements col.Cloner<cellAvatar> {
     picture sinty.AvatarPicture
 
-    fn Clone(self) cellAvatar { cellAvatar { picture = self.picture } }
+    fn Clone(self) cellAvatar { cellAvatar { picture = copyAvatar(self.picture) } }
 }
+
+fn copyAvatar(picture sinty.AvatarPicture) sinty.AvatarPicture { sinty.AvatarPicture { Widget = picture.Widget Key = text.Copy(picture.Key) } }
 
 @threadlocal
 var cellAvatars col.Map<cellAvatar> = col.NewMap<cellAvatar>()
@@ -19,7 +22,7 @@ var gridCells col.Map<gridCell> = col.NewMap<gridCell>()
 /// Remembers the picture of the owner that a cell shows until the cell goes away.
 fn keepAvatar(box sit.Box, picture sinty.AvatarPicture) void {
     const name = sinty.WidgetKey(box)
-    cellAvatars.Edit(fn(&avatars col.Map<cellAvatar>) void capture(name, picture) { avatars.Set(name, cellAvatar { picture = picture }) })
+    cellAvatars.Edit(fn(&avatars col.Map<cellAvatar>) void capture(name, picture) { avatars.Set(name, cellAvatar { picture = copyAvatar(picture) }) })
     discard box.OnDestroy(fn() void capture($name) {
         cellAvatars.Edit(fn(&avatars col.Map<cellAvatar>) void capture(name) { discard avatars.Remove(name) })
     })

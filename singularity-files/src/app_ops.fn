@@ -12,11 +12,11 @@ import texts
 /// Connects the operations to the window that asks and shows.
 fn setupOps(application sit.Application) void {
     onOpsChanged(fn() void { updateOpsBanner() })
-    onConflict(fn(request ConflictRequest, answer fn(ConflictReply) void) void capture(application) {
-        showConflictDialog(application, request, fn(reply ConflictReply) void capture(answer) { answer(reply) })
+    onConflict(fn(request ConflictRequest, $answer fn(ConflictReply) void) void capture(application) {
+        showConflictDialog(application, request, $answer)
     })
-    onPasswordNeeded(fn(archive String, retry bool, answer fn(Option<String>) void) void capture(application) {
-        showArchivePassword(application, nativeWindow(), archive, retry, fn(password Option<String>) void capture(answer) { answer(password) })
+    onPasswordNeeded(fn(archive String, retry bool, $answer fn(Option<String>) void) void capture(application) {
+        showArchivePassword(application, nativeWindow(), archive, retry, $answer)
     })
 }
 

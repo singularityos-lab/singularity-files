@@ -18,7 +18,7 @@ fn archiveRootFor(path String) String {
         var found = ""
         s.archiveViews.Each(fn(root String, archive String) void capture(&found, path) {
             discard archive
-            if found == "" && (path == root || text.StartsWith(path, root + "/")) { found = text.Copy(root) }
+            if found == "" && (text.Equal(path, root) || text.StartsWith(path, root + "/")) { found = text.Copy(root) }
         })
         found
     })
@@ -42,7 +42,7 @@ fn isArchiveItem(item FileItem) bool {
 fn isDiskImage(item FileItem) bool {
     const name = gio.Utf8Strdown(gio.PathBasename(item.Location))
     if text.EndsWith(name, ".iso") || text.EndsWith(name, ".img") || text.EndsWith(name, ".img.xz") return true
-    const kind = item.ContentType
+    const kind = text.Copy(item.ContentType)
     if kind == "application/x-cd-image" || kind == "application/x-raw-disk-image" return true
     kind == "application/x-raw-disk-image-xz-compressed" || kind == "application/vnd.efi.iso" || kind == "application/vnd.efi.img"
 }

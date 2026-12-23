@@ -42,7 +42,7 @@ fn selectForMenu(item FileItem) void {
     const keys = storeKeys(ui.Store)
     var index = 0
     while index < keys.Len() {
-        if col.At(keys, index) == item.Key {
+        if keyAt(keys, index) == item.Key {
             const position = u32.From(index) else { return }
             if !ui.Selection.IsSelected(position) { discard ui.Selection.SelectItem(position, true) }
             return
@@ -133,8 +133,8 @@ fn documentLabel(name String) String {
 }
 
 fn genericIcon(name String) String {
-    const kind = gio.ContentTypeGuess(.Some(text.Copy(name)), .None, 0).Mime
-    const found = gio.ContentTypeGetGenericIconName(kind)
+    const guess = gio.ContentTypeGuess(.Some(text.Copy(name)), .None, 0)
+    const found = gio.ContentTypeGetGenericIconName(guess.Mime)
     if found == "" { "text-x-generic" } else { found }
 }
 
@@ -158,7 +158,7 @@ fn createDocument(source String) void {
 
 fn copyTemplate(source String, target String) String {
     match gio.FileCopy(source, target, 0) {
-        Ok(_): ""
+        Ok: ""
         Err(problem): text.Copy(problem.Message)
     }
 }
@@ -185,7 +185,7 @@ fn saveAsFolderTemplate(folder String) void {
         const shown = text.Copy(name)
         discard sinty.RunWithResult<String>(fn() String capture($from, $into, withFiles) {
             match saveTemplate(from, into, withFiles) {
-                Ok(_): ""
+                Ok: ""
                 Err(problem): text.Copy(problem.Message)
             }
         }, fn(problem String) void capture($shown) {
@@ -218,7 +218,7 @@ fn restoreTrashed(item FileItem) String {
         discard done
         discard total
     }) {
-        Ok(_): {}
+        Ok: {}
         Err(problem): { return text.Copy(problem.Message) }
     }
     const folder = gio.PathDirname(gio.PathDirname(source))
@@ -294,7 +294,7 @@ fn addFileItems(menu sinty.ContextMenu, widget sit.Widget, item FileItem) void {
             const path = text.Copy(trashed)
             discard sinty.RunWithResult<String>(fn() String capture($path) {
                 match gio.FileTrash(path) {
-                    Ok(_): ""
+                    Ok: ""
                     Err(problem): text.Copy(problem.Message)
                 }
             }, fn(problem String) void {
@@ -407,7 +407,7 @@ fn showColumnMenu(widget sit.Widget, x f64, y f64) void {
     const popover = sit.NewPopover()
     popover.SetParent(widget)
     popover.SetHasArrow(false)
-    popover.SetPointingTo(.Some(sit.Rectangle { X = i32.Truncate(x) Y = i32.Truncate(y) Width = 1 Height = 1 }))
+    popover.SetPointingTo(.Some(sit.Rectangle { X = sinty.TruncateToInt(x) Y = sinty.TruncateToInt(y) Width = 1 Height = 1 }))
     const box = sit.NewBox(.Vertical, 4)
     box.SetMarginTop(6)
     box.SetMarginBottom(6)
@@ -441,4 +441,10 @@ fn releaseOnClose(popover sit.Popover) void {
             false
         })
     })
+}
+
+fn keyAt(keys col.Vec<u64>, index i32) u64 {
+    var found u64 = 0
+    discard keys.Visit(index, fn(key u64) void capture(&found) { found = key })
+    found
 }

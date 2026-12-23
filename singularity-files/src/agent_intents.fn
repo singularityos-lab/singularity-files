@@ -283,7 +283,7 @@ fn withPair(call sinty.AgentCall, run fn(String, String) intentOutcome) void {
     answerIntent(call, run(from, to))
 }
 
-fn makeFolder(path String) intentOutcome {
+fn folderIntent(path String) intentOutcome {
     if entryExists(path) { return intentRefused(.Failed, path + " already exists") }
     if gio.MkdirWithParents(path, 511) != 0 { return intentRefused(.Failed, gio.ErrorStringForErrno(gio.CurrentErrno())) }
     pathResult(path)
@@ -299,21 +299,21 @@ fn moveFile(from String, to String) Result<void, gio.GioError> {
 
 fn moveIntent(from String, to String) intentOutcome {
     match moveFile(from, to) {
-        Ok(_): pathResult(to)
+        Ok: pathResult(to)
         Err(problem): intentFailed(problem)
     }
 }
 
 fn copyIntent(from String, to String) intentOutcome {
     match gio.FileCopy(from, to, gio.FileCopyFlagsNone()) {
-        Ok(_): pathResult(to)
+        Ok: pathResult(to)
         Err(problem): intentFailed(problem)
     }
 }
 
 fn trashIntent(path String) intentOutcome {
     match gio.FileTrash(path) {
-        Ok(_): pathResult(path)
+        Ok: pathResult(path)
         Err(problem): intentFailed(problem)
     }
 }
@@ -352,7 +352,7 @@ fn renameRuleOf(call sinty.AgentCall, &arguments parsed.Object) renameRule {
     }
 }
 
-fn stemLength(rule renameRule, name String) u64 {
+fn renamedStem(rule renameRule, name String) u64 {
     const whole = text.ByteLen(name)
     const dot = lastByte(name, 46)
     if !rule.keepExtension || dot <= 0 { return whole }
@@ -362,7 +362,7 @@ fn stemLength(rule renameRule, name String) u64 {
 
 /// The name a file gets, or the reason it cannot.
 fn newName(rule renameRule, name String, number i32) Result<String, String> {
-    const cut = stemLength(rule, name)
+    const cut = renamedStem(rule, name)
     var stem = texts.Slice(name, 0, cut)
     const extension = texts.Slice(name, cut, text.ByteLen(name))
     if rule.pattern {
@@ -450,7 +450,7 @@ fn renamePlan(files texts.List, rule renameRule, first i32) Result<texts.List, i
         if to != path && entryExists(to) && !files.Contains(to) {
             return .Err(intentRefused(.Failed, to + " already exists, nothing was renamed"))
         }
-        plan.Append(to)
+        plan.Append($to)
         index += 1
     }
     .Ok($plan)
@@ -466,17 +466,15 @@ fn renameAll(files texts.List, plan texts.List) Result<void, gio.GioError> {
             staged.Append(text.Copy(path))
         } else {
             const step = siblingOf(path, ".rename-" + texts.Slice(gio.UuidStringRandom(), 0, 8) + "-" + format.I32(index))
-            const moved = moveFile(path, step)
-            if moved.IsErr() { return moved }
-            staged.Append(step)
+            moveFile(path, step) else problem { return .Err(problem) }
+            staged.Append($step)
         }
         index += 1
     }
     index = 0
     while index < files.Len() {
         if !text.Equal(staged.At(index), plan.At(index)) {
-            const moved = moveFile(staged.At(index), plan.At(index))
-            if moved.IsErr() { return moved }
+            moveFile(staged.At(index), plan.At(index)) else problem { return .Err(problem) }
         }
         index += 1
     }
@@ -494,7 +492,7 @@ fn renameBatch(call sinty.AgentCall) intentOutcome {
     const plan = renamePlan(files, rule, first) else problem { return problem }
     if !dry {
         match renameAll(files, plan) {
-            Ok(_): {}
+            Ok: {}
             Err(problem): { return intentFailed(problem) }
         }
     }
@@ -581,7 +579,7 @@ fn compressNow(paths texts.List, to String, level String) intentOutcome {
     if level == "fast" { creator.Level = .Fast }
     if level == "best" { creator.Level = .Best }
     match creator.Run() {
-        Ok(_): {}
+        Ok: {}
         Err(problem): { return intentRefused(.Failed, archiveErrorText(problem)) }
     }
     var verified = false
@@ -822,7 +820,7 @@ fn installIntents(host sinty.AppHost) void {
         })
     })
     host.AddIntent("files_mkdir", "Create a folder.", pathSchema(), .Undoable, fn(call sinty.AgentCall) void {
-        withPath(call, fn(path String) intentOutcome { makeFolder(path) })
+        withPath(call, fn(path String) intentOutcome { folderIntent(path) })
     })
     host.AddIntent("files_copy", "Copy a file. It never overwrites.", pairSchema(), .Undoable, fn(call sinty.AgentCall) void {
         withPair(call, fn(from String, to String) intentOutcome { copyIntent(from, to) })

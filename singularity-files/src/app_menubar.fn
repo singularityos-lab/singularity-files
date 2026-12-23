@@ -114,8 +114,10 @@ fn addChoice(application sinty.Application, name String, key String) void {
     const command = sit.NewSimpleActionStateful(name, .Some("s"), gvariant.String(prefs().GetString(key)))
     const setting = text.Copy(key)
     discard command.OnActivate(fn(value Option<gvariant.Variant>) void capture($setting) {
-        const chosen = value else { return }
-        discard prefs().SetString(setting, chosen.Text())
+        match value {
+            Some(chosen): { discard prefs().SetString(setting, chosen.Text()) }
+            None: {}
+        }
     })
     discard prefs().OnChanged(key, fn(changed String) void capture(command) { command.SetState(gvariant.String(prefs().GetString(changed))) })
     application.Native.AddAction(command)

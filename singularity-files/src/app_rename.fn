@@ -16,13 +16,17 @@ struct inlineRename {
 }
 
 @threadlocal
-var renaming Option<inlineRename> = .None
+var renaming renameSlot = renameSlot { change = .None }
 
-fn takeRenaming() Option<inlineRename> {
-    renaming.Edit(fn(&held Option<inlineRename>) Option<inlineRename> { replace held with .None })
+struct renameSlot {
+    change Option<inlineRename>
 }
 
-fn renamingActive() bool { renaming.With(fn(held Option<inlineRename>) bool { held.IsSome() }) }
+fn takeRenaming() Option<inlineRename> {
+    renaming.Edit(fn(&held renameSlot) Option<inlineRename> { replace held.change with .None })
+}
+
+fn renamingActive() bool { renaming.With(fn(held renameSlot) bool { held.change.IsSome() }) }
 
 /// The widget of a view that shows a file, looked up by its address.
 fn widgetShowing(root sit.Widget, location String) Option<sit.WidgetRef> {
@@ -97,7 +101,7 @@ fn startInlineRename(item FileItem) void {
     var pending Option<inlineRename> = .Some(inlineRename {
         location = text.Copy(item.Location) name = text.Copy(item.Name) entry = entry label = label row = row
     })
-    renaming.Edit(fn(&held Option<inlineRename>) void capture(&pending) { held = replace pending with .None })
+    renaming.Edit(fn(&held renameSlot) void capture(&pending) { held.change = replace pending with .None })
     const stem = stemLength(item.Name, item.IsFolder)
     discard sit.AddIdle(200, fn() bool capture(entry, stem) {
         discard entry.GrabFocusWithoutSelecting()
@@ -147,7 +151,7 @@ fn commitInlineRename() void {
     swapInBox(change.row, change.entry, change.label)
     if name == "" || name == change.name return
     match renameTo(change.location, name) {
-        Ok(_): refreshFolder()
+        Ok: refreshFolder()
         Err(problem): sit.Warning("singularity-files", "Inline rename failed: " + problem)
     }
 }
@@ -173,7 +177,7 @@ struct renameForm {
 fn renameState(location String, name String, typed String) NameState {
     const parent = locationParent(location)
     checkName(typed, fn(wanted String) EntryKind capture(parent, name) {
-        if wanted == name || parent == "" return .Missing
+        if text.Equal(wanted, name) || parent == "" return .Missing
         lookupIn(parent, wanted)
     })
 }
@@ -275,7 +279,7 @@ fn submitRename(dialog sinty.AppDialog, form renameForm, location String, name S
     const wanted = texts.Trim(typed)
     if wanted != name {
         match renameTo(location, wanted) {
-            Ok(_): refreshFolder()
+            Ok: refreshFolder()
             Err(problem): {
                 paintMessage(form, problem, true)
                 return

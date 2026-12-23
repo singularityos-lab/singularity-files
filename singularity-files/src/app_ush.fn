@@ -83,7 +83,7 @@ fn sendNote(id String, title String, body String, icon String) void {
 /// Shares a folder with the developer shell, or stops.
 fn ushSetDevDirShared(path String, shared bool) void {
     match askBroker(if shared { "TrustDevDir" } else { "UntrustDevDir" }, path) {
-        Ok(_): {}
+        Ok: {}
         Err(problem): {
             sit.Warning("singularity-files", "ush: developer share toggle failed: " + problem)
             return
@@ -99,7 +99,7 @@ fn ushSetDevDirShared(path String, shared bool) void {
 /// Shares a folder with Linux, or stops.
 fn ushSetDirShared(path String, shared bool) void {
     match askBroker(if shared { "TrustDir" } else { "UntrustDir" }, path) {
-        Ok(_): {}
+        Ok: {}
         Err(problem): {
             sit.Warning("singularity-files", "ush: share toggle failed: " + problem)
             return

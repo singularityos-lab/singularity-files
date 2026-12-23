@@ -55,7 +55,10 @@ fn updateMenuActions() void {
 fn openNewWindow() void {
     const path = currentPath()
     const line = if path != "" { "singularity-files " + gio.ShellQuote(path) } else { "singularity-files" }
-    gio.SpawnCommandLineAsync(line) else problem { sit.Warning("singularity-files", "new window: " + problem.Message) }
+    match gio.SpawnCommandLineAsync(line) {
+        Ok: {}
+        Err(problem): sit.Warning("singularity-files", "new window: " + problem.Message)
+    }
 }
 
 fn openSelected() void {
@@ -126,7 +129,7 @@ fn emptyTrashFolders() String {
 /// Deletes a file of the trash and the record of where it came from.
 fn dropTrashed(path String, stop concurrent.Cancellation) String {
     match deleteTree(path, stop) {
-        Ok(_): {}
+        Ok: {}
         Err(problem): { return text.Copy(problem.Message) }
     }
     const folder = gio.PathDirname(gio.PathDirname(path))
@@ -235,6 +238,8 @@ fn zoomReset() void { discard prefs().SetInt("icon-size", 48) }
 
 /// Gives the pictures of the grid their new size at once.
 fn applyIconSize() void {
+    const size = prefs().GetInt("icon-size")
+    state.Edit(fn(&s filesState) void capture(size) { s.iconSize = size })
     const ui = shownUi() else { return }
     var cell = ui.Grid.GetFirstChild()
     while true {
@@ -286,7 +291,7 @@ fn launchTerminal() void {
 
 fn spawnIn(folder String, line String, warning String) void {
     match gio.SpawnCommandLineIn(folder, line) {
-        Ok(_): {}
+        Ok: {}
         Err(problem): sit.Warning("singularity-files", warning + problem.Message)
     }
 }
@@ -297,7 +302,7 @@ fn triggerPreview(location String) void {
     const items = storeItems(ui.Store)
     var position = -1
     items.Each(fn(index i32, item FileItem) void capture(&position, location) {
-        if position < 0 && item.Location == location { position = index }
+        if position < 0 && text.Equal(item.Location, location) { position = index }
     })
     var uris = texts.NewList()
     var at = 0

@@ -87,8 +87,8 @@ struct opsState {
     emitting bool
     bar Option<sit.WidgetRef>
     changed Option<sinty.Callback<bool>>
-    conflict Option<fn(ConflictRequest, fn(ConflictReply) void) void>
-    password Option<fn(String, bool, fn(Option<String>) void) void>
+    conflict Option<fn(ConflictRequest, $fn(ConflictReply) void) void>
+    password Option<fn(String, bool, $fn(Option<String>) void) void>
 }
 
 @threadlocal
@@ -108,14 +108,14 @@ fn onOpsChanged($handler fn() void) void {
 }
 
 /// Sets what asks a person about a taken name.
-fn onConflict($handler fn(ConflictRequest, fn(ConflictReply) void) void) void {
-    var pending Option<fn(ConflictRequest, fn(ConflictReply) void) void> = .Some($handler)
+fn onConflict($handler fn(ConflictRequest, $fn(ConflictReply) void) void) void {
+    var pending Option<fn(ConflictRequest, $fn(ConflictReply) void) void> = .Some($handler)
     opsBook.Edit(fn(&s opsState) void capture(&pending) { s.conflict = replace pending with .None })
 }
 
 /// Sets what asks for the password of an archive; the flag tells that the last one was wrong.
-fn onPasswordNeeded($handler fn(String, bool, fn(Option<String>) void) void) void {
-    var pending Option<fn(String, bool, fn(Option<String>) void) void> = .Some($handler)
+fn onPasswordNeeded($handler fn(String, bool, $fn(Option<String>) void) void) void {
+    var pending Option<fn(String, bool, $fn(Option<String>) void) void> = .Some($handler)
     opsBook.Edit(fn(&s opsState) void capture(&pending) { s.password = replace pending with .None })
 }
 
@@ -503,7 +503,7 @@ fn setWaiting(id i32, waiting bool) void {
 }
 
 fn askConflict(id i32, request ConflictRequest, $reply sinty.WorkerAnswer<ConflictReply>) void {
-    const handler = opsBook.Edit(fn(&s opsState) Option<fn(ConflictRequest, fn(ConflictReply) void) void> {
+    const handler = opsBook.Edit(fn(&s opsState) Option<fn(ConflictRequest, $fn(ConflictReply) void) void> {
         replace s.conflict with .None
     }) else {
         reply.Give(ConflictReply { Choice = .Skip ApplyAll = false NewName = "" })
@@ -518,7 +518,7 @@ fn askConflict(id i32, request ConflictRequest, $reply sinty.WorkerAnswer<Confli
 }
 
 fn askPassword(id i32, archive String, retry bool, $reply sinty.WorkerAnswer<Option<String>>) void {
-    const handler = opsBook.Edit(fn(&s opsState) Option<fn(String, bool, fn(Option<String>) void) void> {
+    const handler = opsBook.Edit(fn(&s opsState) Option<fn(String, bool, $fn(Option<String>) void) void> {
         replace s.password with .None
     }) else {
         reply.Give(.None)

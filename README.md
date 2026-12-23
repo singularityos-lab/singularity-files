@@ -9,12 +9,9 @@ A file manager for the Singularity Desktop.
 ## Requirements
 
 - [Meson](https://mesonbuild.com/) ≥ 1.0
-- [Vala](https://vala.dev/) compiler
-- [Vetro](https://github.com/singularityos-lab/vetro/) compiler
-- GTK4
-- libgee-0.8
+- Foundation SDK 1.7.0
+- [sit](https://github.com/singularityos-lab/sit) and [libsinty](https://github.com/singularityos-lab/libsinty)
 - libarchive 3.4 or newer (`libarchive-dev`)
-- [libsingularity](https://github.com/singularityos-lab/libsingularity)
 
 ## Build & Install
 
@@ -30,7 +27,7 @@ Files opens zip, 7z, RAR, tar (plain, gzip, bzip2, xz, zstd), ISO and cpio
 archives as read-only folders, extracts them with progress, conflict choices
 and password prompts, and creates zip, 7z and tar archives with a compression
 level, an optional password and optional split parts. Everything goes through
-libarchive in `src/archive/`; no external `tar`, `unzip` or `7z` command is
+libarchive in `singularity-files/src/archive_*.fn`; no external `tar`, `unzip` or `7z` command is
 run.
 
 - Browsing extracts the archive into

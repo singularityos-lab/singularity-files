@@ -192,9 +192,10 @@ fn loadBookmarks() col.Vec<bookmark> {
         const line = texts.Trim(lines.At(index))
         index += 1
         if !text.StartsWith(line, "file://") continue
-        var cut = texts.Find(line, " ")
-        if cut < 0 { cut = i32.Truncate(text.ByteLen(line)) }
-        const end = u64.From(cut) else { continue }
+        const end = match text.Find(line, " ") {
+            Some(at): at
+            None: text.ByteLen(line)
+        }
         const path = gio.FileUriPath(texts.Slice(line, 0, end)) else { continue }
         if !gio.FileTest(path, gio.FileTestIsDir()) continue
         const label = texts.Trim(texts.Slice(line, end, text.ByteLen(line)))
@@ -475,16 +476,7 @@ fn copyVolume(volume Option<services.Volume>) Option<services.Volume> {
 }
 
 fn mountAndOpen(volume services.Volume) void {
-    if volume.Encrypted {
-        const wanted = volume.Clone()
-        askPassphrase(volume.Name, fn(secret String) void capture($wanted) { mountWith(wanted, secret) })
-        return
-    }
-    mountWith(volume, "")
-}
-
-fn mountWith(volume services.Volume, passphrase String) void {
-    services.VolumeMonitorDefault().MountVolume(volume, passphrase, fn(path String, problem String) void {
+    services.MountVolumeAsking(volume, nativeWindow(), fn(path String, problem String) void {
         if problem != "" {
             sit.Warning("singularity-files", "Failed to mount volume: " + problem)
             return

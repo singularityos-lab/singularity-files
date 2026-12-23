@@ -1,0 +1,96 @@
+package main
+
+import sinty
+import sinty.services as services
+import sit
+import std.text
+
+struct collabState {
+    exported Option<own sinty.Export>
+    waiting bool
+    pending Option<services.SharedFolder>
+}
+
+@threadlocal
+var collab collabState = collabState { exported = .None waiting = false pending = .None }
+
+fn collabXml() String {
+    "<node><interface name='dev.sinty.Collab.Folder1'><method name='Receive'><arg type='s' name='title' direction='in'/>" +
+        "<arg type='s' name='payload' direction='in'/><arg type='s' name='from' direction='in'/></method><method name='Join'>" +
+        "<arg type='s' name='session' direction='in'/><arg type='s' name='title' direction='in'/><arg type='s' name='snapshot' direction='in'/>" +
+        "<arg type='s' name='role' direction='in'/><arg type='s' name='from' direction='in'/></method></interface></node>"
+}
+
+/// Lets nearby people open a live folder in this application.
+fn exportCollab(host sinty.AppHost) void {
+    if host.Application.Native.GetApplicationId() != "dev.sinty.files" { return }
+    const bus = host.Application.Bus() else { return }
+    const exported = bus.Export("/dev/sinty/files/Collab", collabXml(), "dev.sinty.Collab.Folder1",
+        fn(call sinty.Invocation, args sinty.Variant) void capture(host) {
+            if call.Method == "Receive" {
+                call.Fail("org.freedesktop.DBus.Error.NotSupported", "folders are shared live")
+                return
+            }
+            if call.Method != "Join" || args.Len() < 5 { return }
+            joinSharedFolder(host, args)
+            call.Return(sinty.VariantTuple0())
+        }) else problem {
+        sit.Warning("singularity-files", "collab: " + problem)
+        return
+    }
+    var pending Option<own sinty.Export> = .Some($exported)
+    collab.Edit(fn(&s collabState) void capture(&pending) { s.exported = replace pending with .None })
+    discard bus.OwnName("dev.sinty.files.Collab")
+    discard services.OnSharedFolderAdded(fn(folder services.SharedFolder) void capture(host) { if folder.Hosting() { host.Hold() } })
+    discard services.OnSharedFolderRemoved(fn(folder services.SharedFolder) void capture(host) { if folder.Hosting() { host.Release() } })
+}
+
+fn joinSharedFolder(host sinty.AppHost, args sinty.Variant) void {
+    const folder = services.JoinSharedFolder(args.At(0).Text(), args.At(1).Text(), args.At(2).Text(), args.At(3).Text(), args.At(4).Text())
+    endCollabService(host)
+    match shownUi() {
+        Some(ui): {
+            match folder.Account() {
+                Some(account): openCloudAccount(account)
+                None: {}
+            }
+            ui.Window.Window.Present()
+        }
+        None: {
+            collab.Edit(fn(&s collabState) void capture(folder) { s.pending = .Some(folder) })
+            discard showWindow(host)
+        }
+    }
+}
+
+/// Opens the live folder that started the application. Tells whether there was one.
+fn openPendingShare() bool {
+    const waiting = collab.Edit(fn(&s collabState) Option<services.SharedFolder> { replace s.pending with .None })
+    const folder = waiting else { return false }
+    const account = folder.Account() else { return false }
+    openCloudAccount(account)
+    true
+}
+
+/// Keeps the application without a window for thirty seconds, for a folder another person is about to share.
+fn startCollabService(host sinty.AppHost) void {
+    if shownUi().IsSome() { return }
+    collab.Edit(fn(&s collabState) void { s.waiting = true })
+    host.Hold()
+    discard sit.AddTimeout(sit.PriorityDefault(), 30000, fn() bool capture(host) {
+        endCollabService(host)
+        false
+    })
+}
+
+fn endCollabService(host sinty.AppHost) void {
+    const held = collab.Edit(fn(&s collabState) bool {
+        const before = s.waiting
+        s.waiting = false
+        before
+    })
+    if held { host.Release() }
+}
+
+/// Tells whether the application only waits for a shared folder.
+fn collabServiceActive() bool { collab.With(fn(s collabState) bool { s.waiting }) }

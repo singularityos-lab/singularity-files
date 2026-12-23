@@ -44,7 +44,7 @@ fn firstSelected() Option<FileItem> {
 /// Shows the details of a file, or of the selection or the folder when none is given.
 fn showProperties(forced Option<FileItem>) void {
     const ui = shownUi() else { return }
-    const chosen = match forced {
+    const chosen Option<FileItem> = match forced {
         Some(item): .Some(item.Clone())
         None: firstSelected()
     }
@@ -109,9 +109,9 @@ fn folderProperties(box sit.Box, folder String) void {
 
 fn fillProperties(box sit.Box, item FileItem) void {
     const icon = sit.NewImage()
-    setItemIcon(icon, item)
+    icon.SetFromGicon($itemIcon(item))
     const grid = propertiesHead(box, icon, item.Name)
-    propertyRow(grid, 0, "Type:", if item.ContentType == "" { "Unknown" } else { item.ContentType })
+    propertyRow(grid, 0, "Type:", if item.ContentType == "" { "Unknown" } else { text.Copy(item.ContentType) })
     propertyRow(grid, 1, "Size:", sizeOfBytes(item.Size))
     var row = 2
     if locationParent(item.Location) != "" {

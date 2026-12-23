@@ -83,7 +83,7 @@ fn deleteCloudFiles(paths texts.List) texts.List {
     var index = 0
     while index < paths.Len() {
         match deleteTree(paths.At(index), source.Token()) {
-            Ok(_): {}
+            Ok: {}
             Err(problem): problems.Append("delete " + paths.At(index) + ": " + problem.Message)
         }
         index += 1

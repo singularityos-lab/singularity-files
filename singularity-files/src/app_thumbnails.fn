@@ -94,6 +94,11 @@ fn bindThumbnail(image sit.Image, spinner Option<sit.Spinner>, item FileItem, si
     if !prefs().GetBoolean("show-previews") return
     const path = item.Path()
     if path == "" return
+    const maker = media.FileIconKindOf(path, item.ContentType)
+    if maker != .Nothing {
+        bindFileIcon(maker, image, spinner, item, size, compact)
+        return
+    }
     const cached = item.Thumbnail != ""
     const plain = system.CanPreviewImage(item.ContentType)
     if !cached && !plain && !hasVideoThumbnail(item) return
@@ -134,6 +139,19 @@ fn bindThumbnail(image sit.Image, spinner Option<sit.Spinner>, item FileItem, si
     })
     pictures.Edit(fn(&s pictureState) void capture(name, request) {
         discard s.jobs.Edit(name, fn(&job pictureJob) void capture(request) { job.request = request })
+    })
+}
+
+/// Shows the icon that a plugin takes from the content of a file.
+fn bindFileIcon(maker media.FileIconKind, image sit.Image, spinner Option<sit.Spinner>, item FileItem, size i32, compact bool) void {
+    keepJob(image, spinner, item, size, compact)
+    const name = sinty.WidgetKey(image)
+    const kept = item.Clone()
+    media.LoadFileIcon(maker, item.Path(), size, fn(texture Option<sit.Texture>) void capture($name, $kept, size, compact) {
+        const picture = texture else { return }
+        const job = jobOf(name) else { return }
+        if job.path != kept.Location { return }
+        job.image.SetFromPaintable(decorateThumbnail(picture, kept.ContentType, kept.Location, compact, size))
     })
 }
 

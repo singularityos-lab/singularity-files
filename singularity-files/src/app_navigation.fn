@@ -8,8 +8,13 @@ import std.concurrent
 import std.text
 import texts
 
+/// The work that a newer one stops.
+struct stopSlot {
+    source Option<concurrent.CancellationSource>
+}
+
 @threadlocal
-var navigationStop Option<concurrent.CancellationSource> = .None
+var navigationStop stopSlot = stopSlot { source = .None }
 
 @threadlocal
 var openedGeneration u64 = 0
@@ -25,8 +30,8 @@ fn nextGeneration() u64 {
 fn currentGeneration() u64 { state.With(fn(s filesState) u64 { s.generation }) }
 
 fn stopListing() void {
-    const running = navigationStop.Edit(fn(&stop Option<concurrent.CancellationSource>) Option<concurrent.CancellationSource> {
-        replace stop with .None
+    const running = navigationStop.Edit(fn(&stop stopSlot) Option<concurrent.CancellationSource> {
+        replace stop.source with .None
     })
     match running {
         Some(request): request.Cancel()
@@ -73,11 +78,15 @@ fn navigateTo(location String) void { navigateThen(location, fn() void {}) }
 fn navigateThen(location String, $done fn() void) void {
     stopWatching()
     const generation = currentGeneration()
+    if isRemote(location) {
+        navigateRemote(location, generation, $done)
+        return
+    }
     const request = listingRequest(location)
     const source = concurrent.NewCancellationSource()
     const stop = source.Token()
     var pending Option<concurrent.CancellationSource> = .Some($source)
-    navigationStop.Edit(fn(&held Option<concurrent.CancellationSource>) void capture(&pending) { held = replace pending with .None })
+    navigationStop.Edit(fn(&held stopSlot) void capture(&pending) { held.source = replace pending with .None })
     const dispatcher = sit.GetUiDispatcher()
     const place = text.Copy(location)
     const early = text.Copy(location)
@@ -190,7 +199,7 @@ fn showItems(items col.Vec<FileItem>) void {
     const count = u32.From(keys.Len()) else { return }
     ui.Store.SpliceWith(0, ui.Store.GetNItems(), count, fn(index u32) sit.ModelItem capture(keys) {
         const at = i32.From(index) else { return .None }
-        .Key(col.At(keys, at))
+        .Key(keyAt(keys, at))
     })
     old.Each(fn(index i32, key u64) void {
         discard index
@@ -635,7 +644,7 @@ fn syncSystemBanner(location String) void {
 }
 
 @threadlocal
-var completionStop Option<concurrent.CancellationSource> = .None
+var completionStop stopSlot = stopSlot { source = .None }
 
 fn expandHome(value String) String {
     if value == "~" return gio.HomeDirectory()
@@ -658,9 +667,9 @@ fn updatePathCompletions() void {
     const source = concurrent.NewCancellationSource()
     const stop = source.Token()
     var pending Option<concurrent.CancellationSource> = .Some($source)
-    const running = completionStop.Edit(fn(&held Option<concurrent.CancellationSource>) Option<concurrent.CancellationSource> capture(&pending) {
-        const old = replace held with .None
-        held = replace pending with .None
+    const running = completionStop.Edit(fn(&held stopSlot) Option<concurrent.CancellationSource> capture(&pending) {
+        const old = replace held.source with .None
+        held.source = replace pending with .None
         old
     })
     match running {

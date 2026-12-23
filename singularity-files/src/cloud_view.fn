@@ -1,0 +1,1256 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.collections
+import std.concurrent
+import std.format
+import std.text
+import texts
+
+struct cloudStep {
+    id String
+    name String
+}
+
+/// The widgets of the page that shows the files of an online account.
+struct cloudUi {
+    host sinty.AppHost
+    window sinty.AppWindow
+    views sit.Stack
+    pathBar sit.Box
+    stack sit.Stack
+    store sit.ListStore
+    selection sit.MultiSelection
+    grid sinty.DataGridView
+    status sit.Box
+    count sit.Label
+    upload sit.Button
+    newFolder sit.Button
+    refresh sit.Button
+    spinner sit.Spinner
+}
+
+struct cloudState {
+    ui Option<cloudUi>
+    active bool
+    account Option<sinty.Account>
+    drive Option<services.CloudDrive>
+    trail col.Vec<cloudStep>
+    entries col.Map<services.CloudEntry>
+    serial u64
+    stop concurrent.CancellationSource
+    generation u64
+    busy i32
+    mode String
+    blocked bool
+    watched bool
+    shared Option<cloudShared>
+}
+
+/// The folder of another person that is in front.
+struct cloudShared {
+    folder services.SharedFolder
+    owner String
+    title String
+    handler i32
+}
+
+@threadlocal
+var cloud cloudState = cloudState {
+    ui = .None active = false account = .None drive = .None trail = col.NewVec<cloudStep>() entries = col.NewMap<services.CloudEntry>()
+    serial = 0 stop = concurrent.NewCancellationSource() generation = 0 busy = 0 mode = "" blocked = false watched = false shared = .None
+}
+
+fn cloudShown() Option<cloudUi> { cloud.With(fn(s cloudState) Option<cloudUi> { s.ui }) }
+
+/// Tells whether the page of an online account is in front.
+fn cloudActive() bool { cloud.With(fn(s cloudState) bool { s.active }) }
+
+fn heldDrive(drive Option<services.CloudDrive>) Option<services.CloudDrive> {
+    match drive {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn cloudDrive() Option<services.CloudDrive> { cloud.With(fn(s cloudState) Option<services.CloudDrive> { heldDrive(s.drive) }) }
+
+fn heldAccount(account Option<sinty.Account>) Option<sinty.Account> {
+    match account {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn cloudAccount() Option<sinty.Account> { cloud.With(fn(s cloudState) Option<sinty.Account> { heldAccount(s.account) }) }
+
+fn cloudToken() concurrent.Cancellation { cloud.With(fn(s cloudState) concurrent.Cancellation { s.stop.Token() }) }
+
+fn cloudGeneration() u64 { cloud.With(fn(s cloudState) u64 { s.generation }) }
+
+fn cloudDepth() i32 { cloud.With(fn(s cloudState) i32 { s.trail.Len() }) }
+
+/// The folder at a level of the way down from the top of the account.
+fn cloudLevel(level i32) cloudStep {
+    cloud.With(fn(s cloudState) cloudStep capture(level) {
+        var found = cloudStep { id = "" name = "" }
+        if level < 0 || level >= s.trail.Len() { return found }
+        s.trail.Visit(level, fn(step cloudStep) void capture(&found) { found = cloudStep { id = text.Copy(step.id) name = text.Copy(step.name) } })
+        found
+    })
+}
+
+fn cloudFolder() cloudStep { cloudLevel(cloudDepth() - 1) }
+
+fn keepCloudEntry(entry services.CloudEntry) u64 {
+    cloud.Edit(fn(&s cloudState) u64 capture(entry) {
+        s.serial += 1
+        s.entries.Set(format.U64(s.serial), entry.Clone())
+        s.serial
+    })
+}
+
+fn cloudEntryOf(key u64) Option<services.CloudEntry> {
+    const name = format.U64(key)
+    cloud.With(fn(s cloudState) Option<services.CloudEntry> capture(name) {
+        var found Option<services.CloudEntry> = .None
+        discard s.entries.Visit(name, fn(entry services.CloudEntry) void capture(&found) { found = .Some(entry.Clone()) })
+        found
+    })
+}
+
+fn cloudItemKey(row sit.ListItem) u64 {
+    const item = row.GetItem() else { return 0 }
+    keyOf(item)
+}
+
+/// Replaces the rows with the entries of a folder.
+fn fillCloudStore(ui cloudUi, entries col.Vec<services.CloudEntry>) void {
+    const old = storeKeys(ui.store)
+    var keys = col.NewVec<u64>()
+    var index = 0
+    while index < entries.Len() {
+        keys.Push(keepCloudEntry(col.At(entries, index)))
+        index += 1
+    }
+    const length = keys.Len()
+    const count = u32.From(length) else { return }
+    ui.store.SpliceWith(0, ui.store.GetNItems(), count, fn(position u32) sit.ModelItem capture(keys) {
+        const at = i32.From(position) else { return .None }
+        .Key(col.At(keys, at))
+    })
+    cloud.Edit(fn(&s cloudState) void capture(old) {
+        var index = 0
+        while index < old.Len() {
+            discard s.entries.Remove(format.U64(col.At(old, index)))
+            index += 1
+        }
+    })
+    const shown = if count == 0 { "" } else { gio.StrdupPrintf(trN("%u item", "%u items", length), [gio.PrintfU(u64.From(count))]) }
+    ui.count.SetLabel(shown)
+}
+
+/// Builds the page of online accounts and adds it to the views of the window.
+fn buildCloudView(host sinty.AppHost, window sinty.AppWindow, views sit.Stack, pathBar sit.Box) void {
+    const root = sit.NewBox(.Vertical, 0)
+    root.SetHexpand(true)
+    root.SetVexpand(true)
+    const store = sit.NewListStore()
+    const selection = sit.NewMultiSelection(store)
+    const stack = sit.NewStack()
+    stack.SetTransitionType(.Crossfade)
+    stack.SetHexpand(true)
+    stack.SetVexpand(true)
+    const count = sit.NewLabel("")
+    count.AddCssClass("dim-label")
+    count.AddCssClass("caption")
+    count.AddCssClass("files-count-overlay")
+    count.SetHalign(.End)
+    count.SetValign(.End)
+    count.SetMarginEnd(12)
+    count.SetMarginBottom(8)
+    count.SetCanTarget(false)
+    const overlay = sit.NewOverlay()
+    overlay.SetChild(stack)
+    overlay.AddOverlay(count)
+    root.Append(overlay)
+    discard stack.AddNamed(cloudList(selection).Root, "list")
+    const grid = cloudGrid(selection)
+    discard stack.AddNamed(grid.Root, "grid")
+    const loading = sit.NewSpinner()
+    loading.SetSizeRequest(32, 32)
+    loading.SetHalign(.Center)
+    loading.SetValign(.Center)
+    loading.SetSpinning(true)
+    discard stack.AddNamed(loading, "loading")
+    const status = sit.NewBox(.Vertical, 0)
+    status.SetHexpand(true)
+    status.SetVexpand(true)
+    discard stack.AddNamed(status, "status")
+    const drop = sit.NewDropTarget("GdkFileList", sit.DragActionCopy())
+    discard drop.OnDrop(fn(value sit.ContentValue, x f64, y f64) bool {
+        discard x
+        discard y
+        if !cloudDrive().IsSome() || !value.Holds("GdkFileList") { return false }
+        const files = droppedFiles(value)
+        uploadCloudFiles(files)
+        files.Len() > 0
+    })
+    root.AddController(drop)
+    const keys = sit.NewEventControllerKey()
+    keys.SetPropagationPhase(.Capture)
+    discard keys.OnKeyPressed(fn(value u32, code u32, modifiers u32) bool {
+        discard code
+        cloudKeyPressed(value, modifiers)
+    })
+    window.Window.AddController(keys)
+    const upload = window.AddBubbleIcon("document-send-symbolic", tr("Upload…"), fn() void { chooseCloudUpload() })
+    const newFolder = window.AddBubbleIcon("folder-new-symbolic", tr("New Folder…"), fn() void { askCloudFolder() })
+    const refresh = window.AddBubbleIcon("view-refresh-symbolic", tr("Refresh (F5)"), fn() void { reloadCloud() })
+    const spinner = sit.NewSpinner()
+    spinner.SetTooltipText(tr("Working…"))
+    window.AddBubbleWidget(spinner)
+    const ui = cloudUi {
+        host = host window = window views = views pathBar = pathBar stack = stack store = store selection = selection
+        grid = grid status = status count = count upload = upload newFolder = newFolder refresh = refresh spinner = spinner
+    }
+    const mode = viewMode()
+    cloud.Edit(fn(&s cloudState) void capture(ui, mode) {
+        s.ui = .Some(ui)
+        s.active = false
+        s.busy = 0
+        s.mode = text.Copy(mode)
+        s.entries.Clear()
+    })
+    showCloudBubbles(false)
+    discard views.AddNamed(root, "cloud")
+    discard views.OnVisibleChildName(fn() void capture(views) {
+        discard sit.AddIdle(200, fn() bool capture(views) {
+            if cloudActive() && views.GetVisibleChildName() != "cloud" { leaveCloud() }
+            false
+        })
+    })
+    watchCloudSettings()
+}
+
+fn watchCloudSettings() void {
+    const first = cloud.Edit(fn(&s cloudState) bool {
+        const before = s.watched
+        s.watched = true
+        !before
+    })
+    if !first { return }
+    discard prefs().OnChanged("view-mode", fn(key String) void {
+        discard key
+        const mode = viewMode()
+        const changed = cloud.Edit(fn(&s cloudState) bool capture(mode) {
+            const other = !text.Equal(s.mode, mode)
+            s.mode = text.Copy(mode)
+            other && s.active
+        })
+        if !changed { return }
+        const ui = cloudShown() else { return }
+        ui.views.SetVisibleChildName("cloud")
+        const child = ui.stack.GetVisibleChildName()
+        if child == "list" || child == "grid" { showCloudItems(ui) }
+    })
+    discard prefs().OnChanged("icon-size", fn(key String) void {
+        discard key
+        if !cloudActive() { return }
+        const ui = cloudShown() else { return }
+        ui.grid.SetFactory(cloudGridFactory())
+    })
+    discard sinty.AccountsManagerDefault().OnAccountChanged(fn(changed sinty.Account) void {
+        const account = cloudAccount() else { return }
+        if !cloudActive() || changed.Id() != account.Id() { return }
+        cloud.Edit(fn(&s cloudState) void capture(changed) { s.account = .Some(changed.Clone()) })
+        updateCloudPath()
+        if !changed.Healthy() {
+            showCloudSignIn()
+            return
+        }
+        if cloud.With(fn(s cloudState) bool { s.blocked }) { reloadCloud() }
+    })
+}
+
+/// Shows that the account in front was removed or lost its files.
+fn cloudAccountGone(id String) void {
+    const account = cloudAccount() else { return }
+    if account.Id() != id { return }
+    cloud.Edit(fn(&s cloudState) void {
+        s.stop.Cancel()
+        s.generation += 1
+        s.drive = .None
+    })
+    const ui = cloudShown() else { return }
+    fillCloudStore(ui, col.NewVec<services.CloudEntry>())
+    const left = cloud.With(fn(s cloudState) String { sharedFarewell(s.shared) })
+    if left != "" {
+        showCloudStatus("folder-remote", tr("Folder No Longer Shared"), left, .None)
+        updateCloudPath()
+        return
+    }
+    showCloudStatus("singularity-account-generic", tr("Online Account Unavailable"), tr("The account was removed or its files are off in Settings."), .None)
+    updateCloudPath()
+}
+
+fn sharedFarewell(shared Option<cloudShared>) String {
+    match shared {
+        Some(known): gio.StrdupPrintf(tr("%s stopped sharing %s."), [gio.PrintfS(known.owner), gio.PrintfS(known.title)])
+        None: ""
+    }
+}
+
+fn canUploadShared(shared Option<cloudShared>) bool {
+    match shared {
+        Some(known): !known.folder.ReadOnly()
+        None: true
+    }
+}
+
+/// Follows the changes of a folder that another person shares, and forgets the one that was in front before.
+fn watchSharedFolder(account String) void {
+    const before = cloud.Edit(fn(&s cloudState) Option<cloudShared> { replace s.shared with .None })
+    match before {
+        Some(known): known.folder.DisconnectChanged(known.handler)
+        None: {}
+    }
+    const folder = services.SharedFolderForAccount(account) else { return }
+    const wanted = text.Copy(account)
+    const handler = folder.OnChanged(fn() void capture($wanted) {
+        const current = cloudAccount() else { return }
+        if cloudActive() && current.Id() == wanted { reloadCloud() }
+    })
+    var pending Option<cloudShared> = .Some(cloudShared { folder = folder.Clone() owner = folder.Owner() title = folder.Title() handler = handler })
+    cloud.Edit(fn(&s cloudState) void capture(&pending) { s.shared = replace pending with .None })
+}
+
+fn setAppCommand(ui cloudUi, name String, enabled bool) void {
+    const found = ui.host.Application.Native.LookupAction(name) else { return }
+    found.SetEnabled(enabled)
+}
+
+fn cloudBusy() i32 { cloud.With(fn(s cloudState) i32 { s.busy }) }
+
+fn showCloudBubbles(shown bool) void {
+    const ui = cloudShown() else { return }
+    setAppCommand(ui, "reload", !shown)
+    setAppCommand(ui, "new-folder", !shown)
+    setAppCommand(ui, "select-all", !shown)
+    ui.upload.SetVisible(shown && cloud.With(fn(s cloudState) bool { canUploadShared(s.shared) }))
+    ui.newFolder.SetVisible(shown && !cloud.With(fn(s cloudState) bool { s.shared.IsSome() }))
+    ui.refresh.SetVisible(shown)
+    ui.spinner.SetVisible(shown && cloudBusy() > 0)
+}
+
+fn setCloudBusy(on bool) void {
+    const busy = cloud.Edit(fn(&s cloudState) i32 capture(on) {
+        s.busy += if on { 1 } else { -1 }
+        s.busy
+    })
+    const ui = cloudShown() else { return }
+    ui.spinner.SetSpinning(busy > 0)
+    ui.spinner.SetVisible(cloudActive() && busy > 0)
+}
+
+fn leaveCloud() void {
+    cloud.Edit(fn(&s cloudState) void { s.active = false })
+    setActiveAccount("")
+    showCloudBubbles(false)
+}
+
+/// Shows the files of an account from its top folder.
+fn openCloudAccount(account sinty.Account) void { openCloudFolders(account, col.NewVec<cloudStep>()) }
+
+fn openCloudFolders(account sinty.Account, below col.Vec<cloudStep>) void {
+    const ui = cloudShown() else { return }
+    const id = account.Id()
+    const generation = cloud.Edit(fn(&s cloudState) u64 capture(account, below) {
+        s.stop.Cancel()
+        s.stop = concurrent.NewCancellationSource()
+        s.account = .Some(account.Clone())
+        s.drive = .None
+        s.trail.Clear()
+        s.trail.Push(cloudStep { id = "" name = account.DisplayName() })
+        var index = 0
+        while index < below.Len() {
+            below.Visit(index, fn(step cloudStep) void capture(&s) { s.trail.Push(cloudStep { id = text.Copy(step.id) name = text.Copy(step.name) }) })
+            index += 1
+        }
+        s.active = true
+        s.generation += 1
+        s.generation
+    })
+    watchSharedFolder(id)
+    setActiveAccount(id)
+    ui.views.SetVisibleChildName("cloud")
+    showCloudBubbles(true)
+    cloudOpened()
+    updateCloudPath()
+    fillCloudStore(ui, col.NewVec<services.CloudEntry>())
+    ui.stack.SetVisibleChildName("loading")
+    match services.SharedFolderForAccount(id) {
+        Some(folder): {
+            showCloudDrive(folder.Drive(), generation)
+            return
+        }
+        None: {}
+    }
+    discard sinty.RunForResult<Option<services.CloudDrive>>(fn() Option<services.CloudDrive> capture($id) { services.CloudDriveForAccount(id) },
+        fn(found Option<services.CloudDrive>) void capture(generation) { showCloudDrive(found, generation) })
+}
+
+fn showCloudDrive(found Option<services.CloudDrive>, generation u64) void {
+    if cloudGeneration() != generation { return }
+    match found {
+        Some(drive): {
+            const top = drive.RootId()
+            cloud.Edit(fn(&s cloudState) void capture(drive, top) {
+                s.drive = .Some(drive.Clone())
+                discard s.trail.Edit(0, fn(&step cloudStep) void capture(top) { step.id = text.Copy(top) })
+            })
+        }
+        None: {}
+    }
+    reloadCloud()
+}
+
+/// What the rest of the window does when the page of an account comes to the front.
+fn cloudOpened() void {
+    clearSearch()
+    setCurrentFolder("")
+    const ui = shownUi() else { return }
+    discard ui.Selection.UnselectAll()
+    updateMenuActions()
+    ui.EmptyTrashButton.SetVisible(false)
+    ui.CountLabel.SetLabel("")
+    markDisksActive()
+    const disks = disksButton() else { return }
+    disks.RemoveCssClass("sidebar-nav-active")
+}
+
+/// The account and the folders in front, to open them again on another device.
+fn saveCloudState() sinty.Variant {
+    var folders = sinty.NewVariantBuilder("a(ss)")
+    const depth = cloudDepth()
+    var level = 1
+    while level < depth {
+        const step = cloudLevel(level)
+        folders.Add(sinty.VariantTuple2(sinty.VariantText(step.id), sinty.VariantText(step.name)))
+        level += 1
+    }
+    const id = match cloudAccount() {
+        Some(account): account.Id()
+        None: ""
+    }
+    sinty.VariantTuple2(sinty.VariantText(id), folders.End())
+}
+
+fn restoreCloudState(saved sinty.Variant) bool {
+    const account = sinty.AccountsManagerDefault().GetAccount(saved.At(0).Text()) else { return false }
+    const folders = saved.At(1)
+    var below = col.NewVec<cloudStep>()
+    var index = 0
+    while index < folders.Len() {
+        const step = folders.At(index)
+        below.Push(cloudStep { id = step.At(0).Text() name = step.At(1).Text() })
+        index += 1
+    }
+    openCloudFolders(account, below)
+    true
+}
+
+fn reloadCloud() void {
+    const ui = cloudShown() else { return }
+    const generation = cloud.Edit(fn(&s cloudState) u64 {
+        s.generation += 1
+        s.generation
+    })
+    updateCloudPath()
+    const account = cloudAccount() else { return }
+    if !account.Healthy() {
+        showCloudSignIn()
+        return
+    }
+    const drive = cloudDrive() else {
+        showCloudStatus("network-error", tr("Could Not Open This Account"), tr("This account has no file storage."), .None)
+        return
+    }
+    cloud.Edit(fn(&s cloudState) void { s.blocked = false })
+    fillCloudStore(ui, col.NewVec<services.CloudEntry>())
+    ui.stack.SetVisibleChildName("loading")
+    const step = cloudFolder()
+    const folder = text.Copy(step.id)
+    const token = cloudToken()
+    discard services.RunOnCloud<Result<col.Vec<services.CloudEntry>, services.CloudError>>(
+        drive, fn(&used services.CloudDrive) Result<col.Vec<services.CloudEntry>, services.CloudError> capture($folder, $token) {
+            used.List(folder, token)
+        }, fn(used services.CloudDrive, $answer Result<col.Vec<services.CloudEntry>, services.CloudError>) void capture(generation) {
+            if cloudGeneration() != generation { return }
+            cloud.Edit(fn(&s cloudState) void capture(used) { s.drive = .Some(used.Clone()) })
+            match answer {
+                Ok(entries): showCloudFolder($entries)
+                Err(problem): showCloudError(problem)
+            }
+        }
+    )
+}
+
+fn showCloudFolder($found col.Vec<services.CloudEntry>) void {
+    const ui = cloudShown() else { return }
+    var entries = found
+    entries.Sort(fn(a services.CloudEntry, b services.CloudEntry) i32 {
+        if a.IsFolder != b.IsFolder { return if a.IsFolder { -1 } else { 1 } }
+        gio.Utf8Collate(a.Name, b.Name)
+    })
+    fillCloudStore(ui, entries)
+    if entries.Len() == 0 {
+        const upload = cloudPill(tr("Upload…"), true)
+        discard upload.OnClicked(fn() void { chooseCloudUpload() })
+        showCloudStatus("folder", tr("This Folder Is Empty"), "", .Some(upload.AsWidget()))
+        return
+    }
+    showCloudItems(ui)
+}
+
+fn showCloudItems(ui cloudUi) void { ui.stack.SetVisibleChildName(if viewMode() == "grid" { "grid" } else { "list" }) }
+
+fn showCloudStatus(iconName String, title String, description String, child Option<sit.WidgetRef>) void {
+    const ui = cloudShown() else { return }
+    clearBox(ui.status)
+    const page = sinty.NewStatusPage(iconName, title, description)
+    page.Root.SetHexpand(true)
+    page.Root.SetVexpand(true)
+    if child.IsSome() { page.SetChild(child) }
+    ui.status.Append(page.Root)
+    ui.stack.SetVisibleChildName("status")
+}
+
+fn cloudPill(label String, suggested bool) sit.Button {
+    const button = sit.NewButtonWithLabel(label)
+    button.SetHalign(.Center)
+    button.AddCssClass("pill")
+    if suggested { button.AddCssClass("suggested-action") }
+    button
+}
+
+fn cloudText(pattern String, value String) String { gio.StrdupPrintf(pattern, [gio.PrintfS(value)]) }
+
+fn showCloudSignIn() void {
+    cloud.Edit(fn(&s cloudState) void { s.blocked = true })
+    const ui = cloudShown() else { return }
+    const account = cloudAccount() else { return }
+    fillCloudStore(ui, col.NewVec<services.CloudEntry>())
+    const open = cloudPill(tr("Open Settings"), true)
+    discard open.OnClicked(fn() void { if !sinty.OpenSettings("accounts") { sit.Warning("singularity-files", "Failed to open settings") } })
+    showCloudStatus(account.IconName(), tr("Sign In Again"), cloudText(tr("Sign in to %s again in Settings."), account.DisplayName()),
+        .Some(open.AsWidget()))
+}
+
+fn cloudHealthy() bool {
+    const account = cloudAccount() else { return true }
+    account.Healthy()
+}
+
+fn showCloudError(problem services.CloudError) void {
+    if problem.Stopped() { return }
+    if problem.Kind == .NeedsSignIn || !cloudHealthy() {
+        showCloudSignIn()
+        return
+    }
+    const buttons = sit.NewBox(.Horizontal, 12)
+    buttons.SetHalign(.Center)
+    const again = cloudPill(tr("Try Again"), true)
+    discard again.OnClicked(fn() void { reloadCloud() })
+    buttons.Append(again)
+    if cloudDepth() > 1 {
+        const top = cloudPill(tr("Open Top Folder"), false)
+        discard top.OnClicked(fn() void { goToCloudLevel(0) })
+        buttons.Append(top)
+    }
+    const title = match problem.Kind {
+        Network: tr("Could Not Reach the Server")
+        NotFound: tr("Folder Not Found")
+        _: tr("Could Not Open This Folder")
+    }
+    const description = if problem.Kind == .NotFound { tr("Moved or deleted on the server.") } else { text.Copy(problem.Message) }
+    showCloudStatus("network-error", title, description, .Some(buttons.AsWidget()))
+}
+
+fn reportCloud(title String, problem services.CloudError) void {
+    if problem.Stopped() { return }
+    if problem.Kind == .NeedsSignIn {
+        showCloudSignIn()
+        return
+    }
+    showToast(title + ": " + problem.Message)
+}
+
+fn goToCloudLevel(level i32) void {
+    if level < 0 || level >= cloudDepth() { return }
+    cloud.Edit(fn(&s cloudState) void capture(level) { s.trail.Truncate(level + 1) })
+    reloadCloud()
+}
+
+fn updateCloudPath() void {
+    if !cloudActive() { return }
+    const ui = cloudShown() else { return }
+    clearBox(ui.pathBar)
+    const account = cloudAccount() else { return }
+    const icon = sit.NewButtonFromIconName(account.SymbolicIconName())
+    icon.SetTooltipText(account.ProviderName())
+    icon.AddCssClass("flat")
+    icon.AddCssClass("path-button")
+    discard icon.OnClicked(fn() void { goToCloudLevel(0) })
+    ui.pathBar.Append(icon)
+    ui.pathBar.Append(cloudPathButton(account.DisplayName(), 0))
+    const depth = cloudDepth()
+    const start = if depth > 4 { depth - 2 } else { 1 }
+    if start > 1 {
+        ui.pathBar.Append(pathSeparator())
+        const ellipsis = sit.NewLabel("..")
+        ellipsis.AddCssClass("dim-label")
+        ui.pathBar.Append(ellipsis)
+    }
+    var level = start
+    while level < depth {
+        const step = cloudLevel(level)
+        ui.pathBar.Append(pathSeparator())
+        ui.pathBar.Append(cloudPathButton(step.name, level))
+        level += 1
+    }
+}
+
+fn cloudPathButton(label String, level i32) sit.Button {
+    const button = pathButton(label, 14)
+    discard button.OnClicked(fn() void capture(level) { goToCloudLevel(level) })
+    button
+}
+
+fn cloudModified(entry services.CloudEntry) String {
+    if entry.Modified == 0 { return "" }
+    const time = gio.NewDateTimeFromUnixLocal(entry.Modified) else { return "" }
+    const now = gio.NewDateTimeNowLocal() else { return "" }
+    const days = now.Difference(time) / 86400000000
+    if days == 0 { return dateText(time, tr("%H:%M")) }
+    if days < 365 { return dateText(time, tr("%b %d")) }
+    dateText(time, tr("%Y-%m-%d"))
+}
+
+fn cloudIcon(entry services.CloudEntry) gio.Icon {
+    if entry.IsFolder { return .Themed(gio.NewThemedIcon("folder")) }
+    if entry.ContentType != "" && entry.ContentType != "application/octet-stream" { return gio.ContentTypeGetIcon(entry.ContentType) }
+    gio.ContentTypeGetIcon(services.CloudGuessType(entry.Name))
+}
+
+fn cloudSize(entry services.CloudEntry) String {
+    if entry.IsFolder || entry.Size < 0 { return "--" }
+    gio.FormatSize(unsignedSize(entry.Size))
+}
+
+/// Shows the icon and the name of an entry in the first and last child of a cell.
+fn bindCloudCell(row sit.ListItem) void {
+    const key = cloudItemKey(row)
+    const entry = cloudEntryOf(key) else { return }
+    const box = row.GetChild() else { return }
+    keepRowItem(box, key)
+    const first = box.GetFirstChild() else { return }
+    match first.AsImage() {
+        Some(image): image.SetFromGicon(cloudIcon(entry))
+        None: {}
+    }
+    const last = box.GetLastChild() else { return }
+    const label = last.AsLabel() else { return }
+    label.SetLabel(entry.Name)
+}
+
+fn cloudNameFactory() sit.SignalListItemFactory {
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(row sit.ListItem) void {
+        const box = sit.NewBox(.Horizontal, 12)
+        const image = sit.NewImage()
+        image.SetPixelSize(24)
+        const label = sit.NewLabel("")
+        label.SetEllipsize(.Middle)
+        box.Append(image)
+        box.Append(label)
+        row.SetChild(box)
+    })
+    discard factory.OnBind(fn(row sit.ListItem) void { bindCloudCell(row) })
+    factory
+}
+
+fn cloudTextFactory(dim bool, value fn(services.CloudEntry) String) sit.SignalListItemFactory {
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(row sit.ListItem) void capture(dim) {
+        const label = sit.NewLabel("")
+        label.SetHalign(.End)
+        if dim { label.AddCssClass("dim-label") }
+        row.SetChild(label)
+    })
+    discard factory.OnBind(fn(row sit.ListItem) void capture(value) {
+        const entry = cloudEntryOf(cloudItemKey(row)) else { return }
+        const child = row.GetChild() else { return }
+        const label = child.AsLabel() else { return }
+        label.SetLabel(value(entry))
+    })
+    factory
+}
+
+fn cloudList(selection sit.MultiSelection) sinty.DataListView {
+    const list = sinty.NewDataListView()
+    list.SetSelectionModel(selection)
+    const table = list.Columns()
+    table.AddCssClass("file-view")
+    const name = listColumn(table, tr("Name"), cloudNameFactory(), 0)
+    name.SetExpand(true)
+    discard listColumn(table, tr("Size"), cloudTextFactory(false, cloudSize), 0)
+    discard listColumn(table, tr("Modified"), cloudTextFactory(true, cloudModified), 90)
+    const menu = sit.NewGestureClick()
+    menu.SetButton(3)
+    menu.SetPropagationPhase(.Capture)
+    discard menu.OnPressed(fn(count i32, x f64, y f64) void capture(table, menu) {
+        discard count
+        const key = cloudKeyAt(table, x, y)
+        if key == 0 { return }
+        discard menu.SetState(.Claimed)
+        selectForCloudMenu(key)
+        showCloudItemMenu(table, key, x, y)
+    })
+    table.AddController(menu)
+    list.OnRowActivated(fn(position u32) void { activateCloudRow(position) })
+    const scroll = list.Scroll()
+    list.OnBackgroundRightClicked(fn(x f64, y f64) void capture(scroll) { showCloudMenu(scroll, x, y) })
+    list
+}
+
+fn cloudGridFactory() sit.SignalListItemFactory {
+    const size = prefs().GetInt("icon-size")
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(row sit.ListItem) void capture(size) {
+        const box = sit.NewBox(.Vertical, 6)
+        box.AddCssClass("file-grid-item")
+        box.SetHalign(.Center)
+        box.SetValign(.Start)
+        const image = sit.NewImage()
+        image.SetPixelSize(size)
+        image.AddCssClass("file-icon")
+        const label = sit.NewLabel("")
+        label.SetEllipsize(.End)
+        label.SetWrap(true)
+        label.SetWrapMode(.WordChar)
+        label.SetLines(2)
+        label.SetMaxWidthChars(12)
+        label.SetJustify(.Center)
+        box.Append(image)
+        box.Append(label)
+        const menu = sit.NewGestureClick()
+        menu.SetButton(3)
+        discard menu.OnPressed(fn(count i32, x f64, y f64) void capture(box, menu) {
+            discard count
+            const key = rowKey(box)
+            if !cloudEntryOf(key).IsSome() { return }
+            discard menu.SetState(.Claimed)
+            selectForCloudMenu(key)
+            showCloudItemMenu(box, key, x, y)
+        })
+        box.AddController(menu)
+        row.SetChild(box)
+    })
+    discard factory.OnBind(fn(row sit.ListItem) void { bindCloudCell(row) })
+    factory
+}
+
+fn cloudGrid(selection sit.MultiSelection) sinty.DataGridView {
+    const grid = sinty.NewDataGridView()
+    grid.SetSelectionModel(selection)
+    grid.Grid().AddCssClass("file-grid")
+    grid.SetMaxColumns(8)
+    grid.SetMinColumns(2)
+    grid.SetFactory(cloudGridFactory())
+    grid.OnItemActivated(fn(position u32) void { activateCloudRow(position) })
+    const scroll = grid.Scroll()
+    grid.OnBackgroundRightClicked(fn(x f64, y f64) void capture(scroll) { showCloudMenu(scroll, x, y) })
+    grid
+}
+
+fn cloudKeyAt(table sit.ColumnView, x f64, y f64) u64 {
+    var found = table.Pick(x, y, sit.PickFlagsDefault())
+    while true {
+        const widget = found else { return 0 }
+        if sinty.WidgetKey(widget) == sinty.WidgetKey(table) { return 0 }
+        if widget.GetCssName() == "row" { return cloudRowKey(widget) }
+        found = widget.GetParent()
+    }
+    0
+}
+
+fn cloudRowKey(row sit.Widget) u64 {
+    var cell = row.GetFirstChild()
+    while true {
+        const current = cell else { return 0 }
+        match current.GetFirstChild() {
+            Some(child): {
+                const key = rowKey(child)
+                if cloudEntryOf(key).IsSome() { return key }
+            }
+            None: {}
+        }
+        cell = current.GetNextSibling()
+    }
+    0
+}
+
+fn selectForCloudMenu(key u64) void {
+    const ui = cloudShown() else { return }
+    const keys = storeKeys(ui.store)
+    var index = 0
+    while index < keys.Len() {
+        if col.At(keys, index) == key {
+            const position = u32.From(index) else { return }
+            if !ui.selection.IsSelected(position) { discard ui.selection.SelectItem(position, true) }
+            return
+        }
+        index += 1
+    }
+}
+
+fn selectedCloudEntries() col.Vec<services.CloudEntry> {
+    var found = col.NewVec<services.CloudEntry>()
+    const ui = cloudShown() else { return found }
+    const keys = storeKeys(ui.store)
+    var index = 0
+    while index < keys.Len() {
+        const position = u32.From(index) else { return found }
+        if ui.selection.IsSelected(position) {
+            match cloudEntryOf(col.At(keys, index)) {
+                Some(entry): found.Push($entry)
+                None: {}
+            }
+        }
+        index += 1
+    }
+    found
+}
+
+fn activateCloudRow(position u32) void {
+    const ui = cloudShown() else { return }
+    const item = ui.store.GetItem(position) else { return }
+    const entry = cloudEntryOf(keyOf(item)) else { return }
+    openCloudEntry(entry)
+}
+
+fn ignoreProgress(done i64, total i64) void {
+    discard done
+    discard total
+}
+
+fn openCloudEntry(entry services.CloudEntry) void {
+    if entry.IsFolder {
+        cloud.Edit(fn(&s cloudState) void capture(entry) { s.trail.Push(cloudStep { id = text.Copy(entry.Id) name = text.Copy(entry.Name) }) })
+        reloadCloud()
+        return
+    }
+    const drive = cloudDrive() else { return }
+    setCloudBusy(true)
+    const wanted = entry.Clone()
+    const token = cloudToken()
+    const name = text.Copy(entry.Name)
+    discard services.RunOnCloud<Result<services.CloudFile, services.CloudError>>(
+        drive, fn(&used services.CloudDrive) Result<services.CloudFile, services.CloudError> capture($wanted, $token) {
+            services.DownloadCloudFile(&used, wanted, token, ignoreProgress)
+        }, fn(used services.CloudDrive, $answer Result<services.CloudFile, services.CloudError>) void capture($name) {
+            discard used.IsMounted()
+            match answer {
+                Ok(file): launchFile(file.Local)
+                Err(problem): reportCloud(cloudText(tr("Couldn't open %s"), name), problem)
+            }
+            setCloudBusy(false)
+        }
+    )
+}
+
+fn cloudKeyPressed(value u32, modifiers u32) bool {
+    if !cloudActive() { return false }
+    const ui = cloudShown() else { return false }
+    match ui.window.Window.GetFocus() {
+        Some(focus): { if focus.AsEditable().IsSome() { return false } }
+        None: {}
+    }
+    const ctrl = (modifiers & sit.ModifierTypeControlMask()) != 0
+    const shift = (modifiers & sit.ModifierTypeShiftMask()) != 0
+    if value == sit.KeyF5() {
+        reloadCloud()
+        return true
+    }
+    if ctrl && shift && (value == sit.KeyN() || value == sit.Keyn()) {
+        askCloudFolder()
+        return true
+    }
+    if ctrl && (value == sit.Keya() || value == sit.KeyA()) {
+        discard ui.selection.SelectAll()
+        return true
+    }
+    const selected = selectedCloudEntries()
+    if selected.Len() == 0 { return false }
+    if !ctrl && (value == sit.KeyDelete() || value == sit.KeyKP_Delete()) {
+        confirmCloudEntries(selected)
+        return true
+    }
+    if value == sit.KeyF2() && selected.Len() == 1 {
+        askCloudRename(col.At(selected, 0))
+        return true
+    }
+    false
+}
+
+fn showCloudItemMenu(widget sit.Widget, key u64, x f64, y f64) void {
+    const entry = cloudEntryOf(key) else { return }
+    const menu = sinty.NewContextMenu(widget)
+    menu.PointAt(i32.Truncate(x), i32.Truncate(y))
+    var targets = selectedCloudEntries()
+    if targets.Len() <= 1 {
+        const opened = entry.Clone()
+        menu.AddItem(tr("Open"), "document-open-symbolic", fn() void capture($opened) { openCloudEntry(opened) })
+        if !entry.IsFolder {
+            const saved = entry.Clone()
+            menu.AddItem(tr("Save a Copy…"), "document-save-as-symbolic", fn() void capture($saved) { saveCloudCopy(saved) })
+        }
+        menu.AddSeparator()
+        const renamed = entry.Clone()
+        menu.AddItem(tr("Rename…"), "document-edit-symbolic", fn() void capture($renamed) { askCloudRename(renamed) })
+    }
+    if targets.Len() == 0 { targets.Push(entry.Clone()) }
+    const wanted = targets
+    menu.AddStyledItem(tr("Delete…"), "user-trash-symbolic", "destructive-action", fn() void capture($wanted) { confirmCloudEntries(wanted) })
+    releaseOnClose(menu.Popover)
+    menu.Popup()
+}
+
+fn showCloudMenu(widget sit.Widget, x f64, y f64) void {
+    if !cloudDrive().IsSome() { return }
+    const menu = sinty.NewContextMenu(widget)
+    menu.PointAt(i32.Truncate(x), i32.Truncate(y))
+    menu.AddItem(tr("New Folder…"), "folder-new-symbolic", fn() void { askCloudFolder() })
+    menu.AddItem(tr("Upload…"), "document-send-symbolic", fn() void { chooseCloudUpload() })
+    menu.AddSeparator()
+    menu.AddItem(tr("Refresh"), "view-refresh-symbolic", fn() void { reloadCloud() })
+    releaseOnClose(menu.Popover)
+    menu.Popup()
+}
+
+fn warnDialog(what String, problem sit.DialogError) void {
+    match problem {
+        Failed(reason): sit.Warning("singularity-files", what + " dialog: " + reason)
+        Cancelled: {}
+        Dismissed: {}
+    }
+}
+
+fn chooseCloudUpload() void {
+    if !cloudDrive().IsSome() { return }
+    const ui = cloudShown() else { return }
+    const dialog = sit.NewFileDialog()
+    const step = cloudFolder()
+    dialog.SetTitle(cloudText(tr("Upload to %s"), step.name))
+    dialog.SetAcceptLabel(tr("Upload"))
+    dialog.OpenMultipleAsync(.Some(ui.window.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void {
+        const chosen = asked.OpenMultipleFinish($result) else problem {
+            warnDialog("Upload", problem)
+            return
+        }
+        uploadCloudFiles(listedFiles($chosen))
+    })
+}
+
+/// How an operation over several files went.
+struct cloudBatch {
+    done i32
+    skipped texts.List
+    failed texts.List
+    problems col.Vec<services.CloudError>
+}
+
+fn newCloudBatch() cloudBatch {
+    cloudBatch { done = 0 skipped = texts.NewList() failed = texts.NewList() problems = col.NewVec<services.CloudError>() }
+}
+
+fn uploadAll(&drive services.CloudDrive, folder String, files texts.List, token concurrent.Cancellation) cloudBatch {
+    var answer = newCloudBatch()
+    var index = 0
+    while index < files.Len() {
+        const file = files.At(index)
+        index += 1
+        const name = gio.PathBasename(file)
+        if isAddress(file) || !gio.FileTest(file, gio.FileTestIsRegular()) {
+            answer.skipped.Append(name)
+            continue
+        }
+        match drive.Upload(folder, name, file, token, ignoreProgress) {
+            Ok: { answer.done += 1 }
+            Err(problem): {
+                answer.failed.Append(name)
+                answer.problems.Push($problem)
+            }
+        }
+    }
+    answer
+}
+
+fn reportBatch(pattern String, answer cloudBatch) void {
+    var index = 0
+    while index < answer.failed.Len() {
+        reportCloud(cloudText(pattern, answer.failed.At(index)), col.At(answer.problems, index))
+        index += 1
+    }
+}
+
+fn uploadCloudFiles(files texts.List) void {
+    const drive = cloudDrive() else { return }
+    if files.Len() == 0 { return }
+    const step = cloudFolder()
+    const target = text.Copy(step.id)
+    const shown = text.Copy(step.name)
+    const generation = cloudGeneration()
+    const token = cloudToken()
+    const wanted = files.Copy()
+    setCloudBusy(true)
+    discard services.RunOnCloud<cloudBatch>(drive, fn(&used services.CloudDrive) cloudBatch capture($target, $token, $wanted) {
+        uploadAll(&used, target, wanted, token)
+    }, fn(used services.CloudDrive, $answer cloudBatch) void capture($shown, generation) {
+        discard used.IsMounted()
+        var index = 0
+        while index < answer.skipped.Len() {
+            showToast(cloudText(tr("Skipped %s, only files upload"), answer.skipped.At(index)))
+            index += 1
+        }
+        reportBatch(tr("Couldn't upload %s"), answer)
+        setCloudBusy(false)
+        if answer.done == 0 { return }
+        const pattern = trN("Uploaded %d file to %s", "Uploaded %d files to %s", answer.done)
+        showToast(gio.StrdupPrintf(pattern, [gio.PrintfD(i64.From(answer.done)), gio.PrintfS(shown)]))
+        if cloudGeneration() == generation { reloadCloud() }
+    })
+}
+
+fn saveCloudCopy(entry services.CloudEntry) void {
+    const drive = cloudDrive() else { return }
+    const ui = cloudShown() else { return }
+    const dialog = sit.NewFileDialog()
+    dialog.SetTitle(tr("Save a Copy"))
+    dialog.SetInitialName(entry.Name)
+    const downloads = specialPath(.Download)
+    dialog.SetInitialFolder(if downloads != "" && gio.FileTest(downloads, gio.FileTestIsDir()) { downloads } else { gio.HomeDirectory() })
+    const wanted = entry.Clone()
+    dialog.SaveAsync(.Some(ui.window.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($wanted, $drive) {
+        const chosen = asked.SaveFinish($result) else problem {
+            warnDialog("Save", problem)
+            return
+        }
+        downloadCloudCopy(drive, wanted, locationOf(chosen))
+    })
+}
+
+/// Runs an operation that gives nothing back and reports its failure under a title.
+fn runCloud(
+    drive services.CloudDrive,
+    title String,
+    $work transferable fn(&services.CloudDrive) Result<void, services.CloudError>,
+    $done fn(bool) void
+) void {
+    const said = text.Copy(title)
+    setCloudBusy(true)
+    discard services.RunOnCloud<Result<void, services.CloudError>>(
+        drive, $work, fn(used services.CloudDrive, $answer Result<void, services.CloudError>) void capture($said, $done) {
+            discard used.IsMounted()
+            const ok = answer.IsOk()
+            match answer {
+                Ok: {}
+                Err(problem): reportCloud(said, problem)
+            }
+            done(ok)
+            setCloudBusy(false)
+        }
+    )
+}
+
+fn downloadCloudCopy(drive services.CloudDrive, entry services.CloudEntry, target String) void {
+    const wanted = entry.Clone()
+    const destination = text.Copy(target)
+    const token = cloudToken()
+    const name = text.Copy(entry.Name)
+    runCloud(drive, cloudText(tr("Couldn't save %s"), entry.Name),
+        fn(&used services.CloudDrive) Result<void, services.CloudError> capture($wanted, $destination, $token) {
+            used.Download(wanted, destination, token, ignoreProgress)
+        }, fn(ok bool) void capture($name) { if ok { showToast(cloudText(tr("Saved a copy of %s"), name)) } })
+}
+
+/// Asks for a name; names with a slash and empty ones are not taken.
+fn askCloudName(title String, accept String, initial String, $done fn(String) void) void {
+    const ui = cloudShown() else { return }
+    const dialog = sinty.NewApplicationDialog(.Some(ui.host.Application.Native), title, 360, false)
+    dialog.Window.SetTransientFor(ui.window.Window)
+    dialog.Window.SetDefaultSize(360, 160)
+    const box = sit.NewBox(.Vertical, 16)
+    box.SetMarginTop(24)
+    box.SetMarginBottom(24)
+    box.SetMarginStart(24)
+    box.SetMarginEnd(24)
+    const entry = sit.NewEntry()
+    entry.SetText(initial)
+    entry.SetHexpand(true)
+    box.Append(entry)
+    const buttons = sit.NewBox(.Horizontal, 8)
+    buttons.SetHalign(.End)
+    const cancel = sit.NewButtonWithLabel(tr("Cancel"))
+    cancel.AddCssClass("flat")
+    discard cancel.OnClicked(fn() void capture(dialog) { dialog.Window.Close() })
+    dialog.SetCancelButton(cancel)
+    const ok = sit.NewButtonWithLabel(accept)
+    ok.AddCssClass("suggested-action")
+    const heard = sinty.NewCallback<String>($done)
+    const second = heard.Clone()
+    discard ok.OnClicked(fn() void capture(dialog, entry, $heard) { acceptCloudName(dialog, entry, heard) })
+    discard entry.OnActivate(fn() void capture(dialog, entry, $second) { acceptCloudName(dialog, entry, second) })
+    buttons.Append(cancel)
+    buttons.Append(ok)
+    box.Append(buttons)
+    dialog.Content.Append(box)
+    dialog.Window.Present()
+    discard entry.GrabFocus()
+    entry.SelectRegion(0, stemRunes(initial))
+}
+
+/// How many characters come before the last dot of a name, or -1 for all of them.
+fn stemRunes(name String) i32 {
+    const parts = texts.Split(name, 46)
+    if parts.Len() < 2 { return -1 }
+    const stem = texts.Slice(name, 0, text.ByteLen(name) - text.ByteLen(parts.At(parts.Len() - 1)) - 1)
+    if stem == "" { return -1 }
+    var count = 0
+    var index u64 = 0
+    while index < text.ByteLen(stem) {
+        if texts.ByteAt(stem, index) / 64 != 2 { count += 1 }
+        index += 1
+    }
+    count
+}
+
+fn acceptCloudName(dialog sinty.AppDialog, entry sit.Entry, heard sinty.Callback<String>) void {
+    const name = texts.Trim(entry.GetText())
+    if name != "" && !text.Contains(name, "/") { heard.Call(name) }
+    dialog.Window.Close()
+}
+
+fn askCloudFolder() void {
+    if !cloudDrive().IsSome() { return }
+    askCloudName(tr("New Folder"), tr("Create"), tr("New Folder"), fn(name String) void { createCloudFolder(name) })
+}
+
+fn createCloudFolder(name String) void {
+    const drive = cloudDrive() else { return }
+    const step = cloudFolder()
+    const folder = text.Copy(step.id)
+    const wanted = text.Copy(name)
+    const generation = cloudGeneration()
+    runCloud(drive, cloudText(tr("Couldn't create %s"), name),
+        fn(&used services.CloudDrive) Result<void, services.CloudError> capture($folder, $wanted) {
+            const made = used.CreateFolder(folder, wanted) else problem { return .Err($problem) }
+            discard made.IsFolder
+            .Ok
+        }, fn(ok bool) void capture(generation) { if ok && cloudGeneration() == generation { reloadCloud() } })
+}
+
+fn askCloudRename(entry services.CloudEntry) void {
+    if !cloudDrive().IsSome() { return }
+    const wanted = entry.Clone()
+    askCloudName(tr("Rename"), tr("Rename"), entry.Name, fn(name String) void capture($wanted) {
+        if !text.Equal(name, wanted.Name) { renameCloudEntry(wanted, name) }
+    })
+}
+
+/// The name a server gets: documents of the provider's own format lose the extension that only the copy has.
+fn cloudServerName(entry services.CloudEntry, name String) String {
+    if entry.ExportType == "" { return text.Copy(name) }
+    const parts = texts.Split(entry.Name, 46)
+    if parts.Len() < 2 { return text.Copy(name) }
+    const extension = "." + parts.At(parts.Len() - 1)
+    const length = text.ByteLen(extension)
+    if text.ByteLen(entry.Name) == length { return text.Copy(name) }
+    if text.EndsWith(name, extension) && text.ByteLen(name) > length { return texts.Slice(name, 0, text.ByteLen(name) - length) }
+    text.Copy(name)
+}
+
+fn renameCloudEntry(entry services.CloudEntry, name String) void {
+    const drive = cloudDrive() else { return }
+    const wanted = entry.Clone()
+    const server = cloudServerName(entry, name)
+    const generation = cloudGeneration()
+    runCloud(drive, cloudText(tr("Couldn't rename %s"), entry.Name),
+        fn(&used services.CloudDrive) Result<void, services.CloudError> capture($wanted, $server) {
+            const renamed = used.Rename(wanted, server) else problem { return .Err($problem) }
+            discard renamed.IsFolder
+            .Ok
+        }, fn(ok bool) void capture(generation) { if ok && cloudGeneration() == generation { reloadCloud() } })
+}
+
+fn confirmCloudEntries(entries col.Vec<services.CloudEntry>) void {
+    if !cloudDrive().IsSome() || entries.Len() == 0 { return }
+    const ui = cloudShown() else { return }
+    const account = cloudAccount() else { return }
+    const count = entries.Len()
+    const first = col.At(entries, 0)
+    const title = if count == 1 { cloudText(tr("Delete %s?"), first.Name) } else {
+        gio.StrdupPrintf(trN("Delete %d Item?", "Delete %d Items?", count), [gio.PrintfD(i64.From(count))])
+    }
+    const pattern = if count == 1 { tr("Deletes it from %s permanently.") } else { tr("Deletes them from %s permanently.") }
+    const dialog = sinty.NewApplicationConfirmDialog(
+        ui.host.Application.Native, title, "", cloudText(pattern, account.DisplayName()), tr("Delete"), .Destructive
+    )
+    dialog.Dialog.Window.SetTransientFor(ui.window.Window)
+    const targets = col.CloneVec(entries)
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture($targets) { if response == .Primary { deleteCloudEntries(targets) } })
+    dialog.Present()
+}
+
+fn deleteCloudEntries(entries col.Vec<services.CloudEntry>) void {
+    const drive = cloudDrive() else { return }
+    const wanted = col.CloneVec(entries)
+    const generation = cloudGeneration()
+    setCloudBusy(true)
+    discard services.RunOnCloud<cloudBatch>(drive, fn(&used services.CloudDrive) cloudBatch capture($wanted) {
+        var answer = newCloudBatch()
+        var index = 0
+        while index < wanted.Len() {
+            const entry = col.At(wanted, index)
+            index += 1
+            match used.Delete(entry) {
+                Ok: { answer.done += 1 }
+                Err(problem): {
+                    answer.failed.Append(text.Copy(entry.Name))
+                    answer.problems.Push($problem)
+                }
+            }
+        }
+        answer
+    }, fn(used services.CloudDrive, $answer cloudBatch) void capture(generation) {
+        discard used.IsMounted()
+        reportBatch(tr("Couldn't delete %s"), answer)
+        setCloudBusy(false)
+        if cloudGeneration() == generation { reloadCloud() }
+    })
+}
+
+fn listedFiles($chosen own collections.List<String>) texts.List {
+    var files = texts.NewList()
+    var rest = chosen
+    while true {
+        const file = rest.PopFront() else { break }
+        files.Append(locationOf(file))
+    }
+    files
+}

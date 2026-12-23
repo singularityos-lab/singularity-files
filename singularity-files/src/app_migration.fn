@@ -1,0 +1,125 @@
+package main
+
+import sinty
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// Tells whether a window is the file manager that can move to another device.
+fn isFilesWindow(window sit.Window) bool {
+    if pickerActive() { return false }
+    const ui = shownUi() else { return false }
+    sinty.WidgetKey(ui.Window.Window) == sinty.WidgetKey(window)
+}
+
+fn shownPlace() String {
+    const ui = shownUi() else { return "recent" }
+    if ui.Views.GetVisibleChildName() == "disks" { return "disks" }
+    if cloudActive() { return "cloud" }
+    const folder = currentFolder()
+    if folder == "" { return "recent" }
+    sinty.MigrationPortablePath(folder)
+}
+
+fn saveFilesWindow() sinty.Variant {
+    const place = shownPlace()
+    const kept = state.With(fn(s filesState) texts.List { s.history.Copy() })
+    var history = texts.NewList()
+    var index = 0
+    while index < kept.Len() {
+        history.Append(sinty.MigrationPortablePath(kept.At(index)))
+        index += 1
+    }
+    const at = state.With(fn(s filesState) i32 { s.historyAt })
+    var saved = sinty.NewVariantBuilder("a{sv}")
+    saved.AddEntry("location", sinty.VariantText(place))
+    saved.AddEntry("history", sinty.VariantStrings(history))
+    saved.AddEntry("index", sinty.VariantInt32(at))
+    saved.AddEntry("search", sinty.VariantText(currentSearch()))
+    if place == "cloud" { saved.AddEntry("cloud", saveCloudState()) }
+    saved.End()
+}
+
+fn isPlaceName(place String) bool { place == "disks" || place == "cloud" || place == "recent" }
+
+fn savedHistory(data sinty.Variant) texts.List {
+    var history = texts.NewList()
+    const saved = data.Lookup("history") else { return history }
+    const paths = saved.Strings()
+    var index = 0
+    while index < paths.Len() {
+        history.Append(sinty.MigrationLocalPath(paths.At(index)))
+        index += 1
+    }
+    history
+}
+
+fn savedIndex(data sinty.Variant) i32 {
+    const saved = data.Lookup("index") else { return -1 }
+    saved.Int32()
+}
+
+/// Shows the file manager as it was on the other device.
+fn rebuildFilesWindow(host sinty.AppHost, data sinty.Variant) Option<sit.Window> {
+    if pickerActive() { return .None }
+    const place = data.LookupText("location", "~")
+    var folder = ""
+    if !isPlaceName(place) {
+        folder = sinty.MigrationLocalPath(place)
+        if folder != "smb://" && !isAddress(folder) && !entryExists(folder) { folder = gio.HomeDirectory() }
+    }
+    const first = if folder == "smb://" { "" } else { text.Copy(folder) }
+    state.Edit(fn(&s filesState) void capture(first) { s.startFolder = text.Copy(first) })
+    match shownUi() {
+        Some(ui): ui.Window.Window.Close()
+        None: {}
+    }
+    const window = showWindow(host)
+    state.Edit(fn(&s filesState) void { s.startFolder = "" })
+    discard nextGeneration()
+    const history = savedHistory(data)
+    const at = savedIndex(data)
+    if at >= 0 && at < history.Len() {
+        state.Edit(fn(&s filesState) void capture(history, at) {
+            s.history = history.Copy()
+            s.historyAt = at
+        })
+    }
+    updateNavButtons()
+    reopenPlace(place, folder, data)
+    .Some(window.Window)
+}
+
+fn reopenPlace(place String, folder String, data sinty.Variant) void {
+    if place == "disks" {
+        showDisksPage()
+        return
+    }
+    if place == "cloud" {
+        const saved = data.Lookup("cloud") else {
+            navigateTo(gio.HomeDirectory())
+            return
+        }
+        if !restoreCloudState(saved) { navigateTo(gio.HomeDirectory()) }
+        return
+    }
+    if place == "recent" {
+        navigateToUri("recent://")
+        return
+    }
+    if folder == "smb://" {
+        navigateToUri("smb://")
+        return
+    }
+    const search = data.LookupText("search", "")
+    if search != "" { showSearch(search) }
+    navigateTo(folder)
+}
+
+fn showSearch(search String) void {
+    const ui = shownUi() else { return }
+    ui.PathStack.SetVisibleChildName("search")
+    ui.SearchEntry.SetText(search)
+    setCurrentSearch(search)
+}

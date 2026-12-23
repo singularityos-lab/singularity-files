@@ -1,0 +1,259 @@
+package main
+
+import linux
+import sinty
+import sinty.i18n
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+struct filesApp implements sinty.AppState<filesApp> {
+    host sinty.AppHost
+
+    fn Startup(&self, host sinty.AppHost) void {
+        discard self.host
+        installIntents(host)
+        exportCollab(host)
+        addFilesStyle()
+        removeTree(archiveCacheRoot())
+        openPreferences()
+        setupOps(host.Application.Native)
+        setupMenu(host)
+        applyIconSize()
+        watchPreferences()
+    }
+
+    fn CommandLine(&self, arguments texts.List, directory String) Option<sinty.StartupRequest> {
+        const waiting = readArguments(arguments, directory)
+        if isPortal() { self.host.Application.SetAboutIcon(pickerIcon()) }
+        if waiting {
+            startCollabService(self.host)
+            return .Some(sinty.NewStartupRequest(.Service, texts.NewList(), ""))
+        }
+        .Some(sinty.NewStartupRequest(.Activate, texts.NewList(), ""))
+    }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<filesApp> {
+        discard self.host
+        if request.Kind == .Service { return sinty.ServicePlan<filesApp>("files-1") }
+        sinty.SingleTaskPlan<filesApp>("files-1", "window", .Shell,
+            fn(&app filesApp, context sinty.StartupContext) Result<void, sinty.StartupError> {
+                const window = showWindow(app.host)
+                context.SetWindow(.Some(window.Window))
+                .Ok
+            })
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void {
+        if request.Kind == .Service { return }
+        discard showWindow(self.host)
+    }
+
+    fn SaveModel(&self) sinty.Variant {
+        discard self.host
+        var model = sinty.NewVariantBuilder("a{sv}")
+        model.End()
+    }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        discard self.host
+        discard model.Len()
+        .Ok
+    }
+
+    fn PrepareMove(&self) Result<void, sinty.MigrationError> {
+        discard self.host
+        if activeOps() == 0 { return .Ok }
+        .Err(sinty.MigrationError {
+            Failure = .Unsupported Message = tr("Files is still copying or moving. Wait until it finishes.")
+        })
+    }
+
+    fn WindowKind(&self, window sit.Window) String {
+        discard self.host
+        if isFilesWindow(window) { "files" } else { "" }
+    }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        if isFilesWindow(window) { return saveFilesWindow() }
+        self.SaveModel()
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        if kind != "files" { return .None }
+        rebuildFilesWindow(self.host, data)
+    }
+
+    fn ReleaseWindow(&self, window sit.Window) void {
+        discard self.host
+        if isFilesWindow(window) { stopWatching() }
+    }
+
+    fn Shutdown(&self) void {
+        discard self.host
+        cleanArchiveViews()
+    }
+}
+
+fn afterPrefix(argument String, prefix String) Option<String> {
+    if !text.StartsWith(argument, prefix) { return .None }
+    .Some(texts.Slice(argument, text.ByteLen(prefix), text.ByteLen(argument)))
+}
+
+/// The path an argument names, seen from the folder the command ran in.
+fn argumentPath(argument String, directory String) String {
+    if text.StartsWith(argument, "file://") { return locationOf(argument) }
+    if text.StartsWith(argument, "/") { return gio.CanonicalizeFilename(argument, .None) }
+    gio.CanonicalizeFilename(argument, .Some(text.Copy(directory)))
+}
+
+/// Reads the options; tells whether the application only has to wait for a shared folder.
+fn readArguments(arguments texts.List, directory String) bool {
+    state.Edit(fn(&s filesState) void { s.startFolder = "" })
+    var waiting = false
+    var index = 0
+    while index < arguments.Len() {
+        const argument = arguments.At(index)
+        if text.Equal(argument, "--collab-service") { waiting = true }
+        readFlag(argument)
+        readValue(argument, directory)
+        if index > 0 && !text.StartsWith(argument, "--") { openArgument(argumentPath(argument, directory)) }
+        index += 1
+    }
+    waiting
+}
+
+fn readFlag(argument String) void {
+    state.Edit(fn(&s filesState) void capture(argument) {
+        if text.Equal(argument, "--picker") { s.picker.Active = true }
+        if text.Equal(argument, "--portal-mode") {
+            s.picker.Portal = true
+            s.picker.Active = true
+        }
+        if text.Equal(argument, "--save") { s.picker.Save = true }
+        if text.Equal(argument, "--directory") { s.picker.Directory = true }
+        if text.Equal(argument, "--multiple") { s.picker.Multiple = true }
+    })
+}
+
+fn readValue(argument String, directory String) void {
+    const title = afterPrefix(argument, "--title=")
+    const name = afterPrefix(argument, "--current-name=")
+    const label = afterPrefix(argument, "--accept-label=")
+    const parent = afterPrefix(argument, "--parent=")
+    const caller = afterPrefix(argument, "--caller=")
+    state.Edit(fn(&s filesState) void capture(title, name, label, parent, caller) {
+        if title.IsSome() { s.picker.Title = optionText(title) }
+        if name.IsSome() { s.picker.CurrentName = optionText(name) }
+        if label.IsSome() { s.picker.AcceptLabel = optionText(label) }
+        if parent.IsSome() { s.picker.Parent = heldText(parent) }
+        if caller.IsSome() { s.picker.Caller = heldText(caller) }
+    })
+    const folder = afterPrefix(argument, "--current-folder=") else { return }
+    const path = argumentPath(folder, directory)
+    if entryExists(path) { state.Edit(fn(&s filesState) void capture(path) { s.startFolder = text.Copy(path) }) }
+}
+
+/// Opens a folder, the folder of a file, or an archive as a folder.
+fn openArgument(path String) void {
+    if !entryExists(path) { return }
+    if gio.FileTest(path, gio.FileTestIsDir()) {
+        state.Edit(fn(&s filesState) void capture(path) { s.startFolder = text.Copy(path) })
+        return
+    }
+    const archive = match readItem(path) {
+        Some(item): isArchiveItem(item)
+        None: false
+    }
+    state.Edit(fn(&s filesState) void capture(path, archive) {
+        s.startFolder = gio.PathDirname(path)
+        s.startArchive = if archive { text.Copy(path) } else { "" }
+    })
+}
+
+/// The icon of the application that asked for a file.
+fn pickerIcon() String {
+    const caller = portalCaller()
+    if caller != "" {
+        match gio.NewDesktopAppInfo(caller + ".desktop") {
+            Some(info): {
+                const icon = info.GetString("Icon") else { return "dev.sinty.files" }
+                if icon != "" { return icon }
+            }
+            None: {}
+        }
+    }
+    "dev.sinty.files"
+}
+
+/// Reads the settings next to the program when they are not installed.
+fn openPreferences() void {
+    if gio.OpenSchemaSource().Lookup("dev.sinty.files").IsSome() { return }
+    const program = linux.ReadLink("/proc/self/exe") else { return }
+    const folder = gio.BuildFilename(gio.PathDirname(program), "data")
+    if !gio.FileTest(gio.BuildFilename(folder, "gschemas.compiled"), gio.FileTestExists()) { return }
+    const settings = gio.NewSettingsFromDirectory("dev.sinty.files", folder) else { return }
+    var pending Option<gio.Settings> = .Some($settings)
+    state.Edit(fn(&s filesState) void capture(&pending) { s.settings = replace pending with .None })
+}
+
+fn watchPreferences() void {
+    discard prefs().OnChanged("show-hidden", fn(key String) void {
+        discard key
+        refreshFolder()
+    })
+    discard prefs().OnChanged("show-previews", fn(key String) void {
+        discard key
+        refreshFolder()
+    })
+    discard prefs().OnChanged("view-mode", fn(key String) void {
+        discard key
+        updateViewMode()
+    })
+    discard prefs().OnChanged("sort-method", fn(key String) void {
+        discard key
+        sortFiles()
+    })
+    discard prefs().OnChanged("sort-order", fn(key String) void {
+        discard key
+        sortFiles()
+    })
+    discard prefs().OnChanged("icon-size", fn(key String) void {
+        discard key
+        applyIconSize()
+    })
+}
+
+/// Shows a file or a folder somebody else asked for, in a new window.
+fn openFromOutside(host sinty.AppHost, path String) void {
+    const folder = if gio.FileTest(path, gio.FileTestIsDir()) { text.Copy(path) } else { gio.PathDirname(path) }
+    state.Edit(fn(&s filesState) void capture(folder) { s.startFolder = text.Copy(folder) })
+    discard showWindow(host)
+    state.Edit(fn(&s filesState) void { s.startFolder = "" })
+}
+
+/// Every file chooser is an application of its own, so that it never joins the one that is running.
+fn applicationId(args [String]) String {
+    var index usize = 0
+    while index < len(args) {
+        if args[index] == "--portal-mode" { return "dev.sinty.files.portal.p" + format.I64(gio.GetRealTime()) }
+        index += 1
+    }
+    "dev.sinty.files"
+}
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-files", i18n.ProgramLocaleDirectory())
+    sinty.RunApp<filesApp>(applicationId(args), "singularity-files", tr("Files"), false, args, fn(host sinty.AppHost) filesApp {
+        filesApp { host = host }
+    })
+}
+
+fn heldText(value Option<String>) String {
+    match value {
+        Some(found): text.Copy(found)
+        None: ""
+    }
+}

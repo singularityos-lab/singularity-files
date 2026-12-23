@@ -47,8 +47,8 @@ fn attachFileDrag(widget sit.Widget) void {
         const item = rowItem(source) else { return .None }
         const uri = item.Uri()
         const files = sit.NewContentProviderForValue(sit.ContentValueOfFiles([uri]))
-        const list = sit.NewContentProviderForBytes("text/uri-list", $bytes.FromString(uri + "\r\n"))
-        const plain = sit.NewContentProviderForBytes("text/plain", $bytes.FromString(uri))
+        const list = sit.NewContentProviderForBytes("text/uri-list", $bytes.FromText(uri + "\r\n"))
+        const plain = sit.NewContentProviderForBytes("text/plain", $bytes.FromText(uri))
         .Some(sit.NewContentProviderUnion([files, list, plain]))
     })
     widget.AddController(drag)
@@ -172,12 +172,6 @@ fn itemSorter(compare fn(FileItem, FileItem) i32) sit.CustomSorter {
         const second = itemOf(keyOf(b)) else { return .Equal }
         orderOf(compare(first, second))
     })
-}
-
-fn compareNumbers(a i64, b i64) i32 {
-    if a < b return -1
-    if a > b return 1
-    0
 }
 
 fn listColumn(table sit.ColumnView, title String, factory sit.SignalListItemFactory, width i32) sit.ColumnViewColumn {

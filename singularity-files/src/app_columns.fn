@@ -53,7 +53,8 @@ fn keepRowItem(widget sit.Widget, key u64) void {
 fn rowKey(widget sit.Widget) u64 {
     const name = sinty.WidgetKey(widget)
     rowItems.With(fn(rows col.Map<u64>) u64 capture(name) {
-        const key = col.Get(rows, name) else { return 0 }
+        var key u64 = 0
+        discard rows.Visit(name, fn(held u64) void capture(&key) { key = held })
         key
     })
 }

@@ -1,6 +1,0 @@
-package main
-
-fn main(args [String]) i32 {
-    discard args
-    0
-}

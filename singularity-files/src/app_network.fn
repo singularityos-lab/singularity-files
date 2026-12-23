@@ -1,0 +1,59 @@
+package main
+
+import sinty.collections as col
+import sinty.services as services
+import sit
+import std.text
+
+/// Reads the shares of the network and hands them over; nothing is called when the network cannot be read.
+fn listNetwork($done fn(col.Vec<FileItem>) void) void {
+    services.ListRemoteFolder("smb://", fn(entries col.Vec<services.RemoteEntry>, problem String) void capture($done) {
+        if problem != "" { return }
+        var items = col.NewVec<FileItem>()
+        entries.Each(fn(index i32, entry services.RemoteEntry) void capture(&items) {
+            discard index
+            if entry.Hidden { return }
+            items.Push(remoteItem(entry))
+        })
+        done(items)
+    })
+}
+
+fn remoteItem(entry services.RemoteEntry) FileItem {
+    FileItem {
+        Key = 0 Location = text.Copy(entry.Location) Name = text.Copy(entry.Name) IsFolder = entry.IsFolder IsLink = false
+        HasSize = !entry.IsFolder Size = entry.Size Modified = entry.Modified ContentType = text.Copy(entry.ContentType) Owner = ""
+        IconName = if entry.IconName != "" { text.Copy(entry.IconName) } else { "folder-remote" } OriginalPath = "" Thumbnail = ""
+        HealthMark = false
+    }
+}
+
+/// Tells whether a location is a folder of a server.
+fn isRemote(location String) bool {
+    if !isAddress(location) { return false }
+    !text.StartsWith(location, "trash://") && !text.StartsWith(location, "recent://") && !text.StartsWith(location, "x-singularity://")
+}
+
+/// Shows a folder of a server and calls done once its rows are up.
+fn navigateRemote(location String, generation u64, $done fn() void) void {
+    const place = text.Copy(location)
+    const request = listingRequest(location)
+    services.ListRemoteFolder(location, fn(entries col.Vec<services.RemoteEntry>, problem String) void capture($place, $request, generation, $done) {
+        if generation != currentGeneration() { return }
+        if problem != "" {
+            sit.Warning("singularity-files", "Failed to enumerate " + place + ": " + problem)
+            return
+        }
+        var items = col.NewVec<FileItem>()
+        entries.Each(fn(index i32, entry services.RemoteEntry) void capture(&items, request) {
+            discard index
+            if entry.Hidden && !request.ShowHidden { return }
+            items.Push(remoteItem(entry))
+        })
+        arrange(&items, request)
+        openedFolder(place, generation)
+        showItems(items)
+        finishNavigation(place, generation)
+        done()
+    })
+}

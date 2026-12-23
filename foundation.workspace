@@ -1,2 +1,2 @@
 format foundation.workspace/v1
-member files files
+member singularity-files singularity-files

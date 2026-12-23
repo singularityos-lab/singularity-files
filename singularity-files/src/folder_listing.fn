@@ -211,8 +211,8 @@ fn shadowed(folders texts.List, name String) bool {
 
 fn folderProblem(folder String) String {
     match gio.Stat(folder) {
-        Ok(info): if modeIsDir(info.Mode) { gio.Strerror(13) } else { gio.Strerror(20) }
-        Err(code): gio.Strerror(code)
+        Ok(info): if modeIsDir(info.Mode) { gio.ErrorStringForErrno(13) } else { gio.ErrorStringForErrno(20) }
+        Err(code): gio.ErrorStringForErrno(code)
     }
 }
 

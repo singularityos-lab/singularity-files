@@ -14,6 +14,9 @@ var swipePages Option<sinty.SwipeNavigation> = .None
 @threadlocal
 var volumesWatched bool = false
 
+@threadlocal
+var menuNameOwned bool = false
+
 fn updateSwipe(back bool, forward bool) void {
     const held = swipePages.With(fn(pages Option<sinty.SwipeNavigation>) Option<sinty.SwipeNavigation> { pages })
     const pages = held else { return }
@@ -408,6 +411,17 @@ fn firstFolder() String {
     gio.HomeDirectory()
 }
 
+/// Gives the menu of the window a name on the bus that carries the identifier of the application.
+fn ownMenuName(host sinty.AppHost) void {
+    const bus = sinty.SessionBus() else { return }
+    const first = menuNameOwned.Edit(fn(&owned bool) bool {
+        const before = owned
+        owned = true
+        !before
+    })
+    if first { discard bus.OwnNameWith(host.Application.Id(), 0, fn() void {}) }
+}
+
 /// Shows the window of the application, or the file chooser.
 fn showWindow(host sinty.AppHost) sinty.AppWindow {
     resetWindowState()
@@ -446,6 +460,10 @@ fn showWindow(host sinty.AppHost) sinty.AppWindow {
         ArchiveBanner = parts.archive SystemBanner = parts.system Places = places Bookmarks = bookmarks Devices = devices
         NameEntry = entry
     })
+    if !picker {
+        buildCloudView(host, window, files.stack, bar.path.bar)
+        ownMenuName(host)
+    }
     finishSidebar(window, places)
     const keys = sit.NewEventControllerKey()
     keys.SetPropagationPhase(.Capture)
