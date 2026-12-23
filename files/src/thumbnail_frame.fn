@@ -1,0 +1,221 @@
+package main
+
+import reals
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+extern c fn nativeCosine(value f64) f64 as cos
+
+extern c fn nativeSine(value f64) f64 as sin
+
+fn cosine(value f64) f64 {
+    // SAFETY: cos reads its argument only.
+    unsafe { nativeCosine(value) }
+}
+
+fn sine(value f64) f64 {
+    // SAFETY: sin reads its argument only.
+    unsafe { nativeSine(value) }
+}
+
+enum ThumbnailStyle {
+    Plain
+    Photo
+    Film
+}
+
+fn thumbnailStyleFor(contentType String) ThumbnailStyle {
+    if contentType == "" return .Plain
+    const mime = gio.ContentTypeGetMimeType(contentType)
+    if text.StartsWith(mime, "image/") return .Photo
+    if text.StartsWith(mime, "video/") return .Film
+    .Plain
+}
+
+struct frameArea {
+    x f64
+    y f64
+    width f64
+    height f64
+}
+
+/// The lean of a picture in degrees, from -3 to 3, fixed by its path.
+fn tiltFor(key String) f64 {
+    var hash u64 = 5381
+    var index u64 = 0
+    const end = text.ByteLen(key)
+    while index < end {
+        const byte = texts.ByteAt(key, index)
+        const extended = if byte > 127 { byte + 4294967040 } else { byte }
+        hash = (hash * 33 + extended) & 4294967295
+        index += 1
+    }
+    reals.OfUnsigned(hash % 7) - 3.0
+}
+
+/// Puts a picture in the frame of a photo or a strip of film, drawn for a square of size pixels.
+fn decorateThumbnail(texture sit.Texture, contentType String, key String, compact bool, size i32) sit.Paintable {
+    const style = thumbnailStyleFor(contentType)
+    if style == .Plain { return texture.AsPaintable() }
+    const tilt = if compact { 0.0 } else { tiltFor(key) }
+    const snapshot = sit.NewSnapshot()
+    const side = reals.Of(i64.From(size))
+    drawFrame(snapshot, texture, style, compact, tilt, side, side)
+    snapshot.ToPaintable(side, side)
+}
+
+fn pictureAspect(texture sit.Texture, style ThumbnailStyle) f64 {
+    var ratio = sourceAspect(texture)
+    if ratio <= 0.0 { ratio = 1.0 }
+    match style {
+        Photo: reals.Clamped(ratio, 0.75, 4.0 / 3.0)
+        _: reals.Clamped(ratio, 1.0, 1.9)
+    }
+}
+
+fn sourceAspect(texture sit.Texture) f64 {
+    const height = texture.GetHeight()
+    if height <= 0 return 0.0
+    reals.Of(i64.From(texture.GetWidth())) / reals.Of(i64.From(height))
+}
+
+fn drawFrame(snapshot sit.Snapshot, texture sit.Texture, style ThumbnailStyle, compact bool, tilt f64, width f64, height f64) void {
+    const dark = sit.ThemeAppDark()
+    const photo = match style {
+        Photo: true
+        _: false
+    }
+    const aspect = pictureAspect(texture, style)
+    var side = 0.0
+    var top = 0.0
+    var bottom = 0.0
+    if photo {
+        side = if compact { 0.08 } else { 0.06 }
+        top = side
+        bottom = if compact { 0.16 } else { 0.22 }
+    } else {
+        side = if compact { 0.0 } else { 0.035 }
+        top = if compact { 0.24 } else { 0.2 }
+        bottom = top
+    }
+    const unitWidth = 1.0 + 2.0 * side
+    const unitHeight = 1.0 / aspect + top + bottom
+    const ratio = unitWidth / unitHeight
+
+    const margin = if compact { 1.0 } else { reals.Larger(2.0, reals.Smaller(width, height) * 0.08) }
+    const roomWidth = width - 2.0 * margin
+    const roomHeight = height - 2.0 * margin
+    if roomWidth <= 2.0 || roomHeight <= 2.0 return
+    const radians = tilt * 3.14159265358979323846 / 180.0
+    const c = reals.Abs(cosine(radians))
+    const s = reals.Abs(sine(radians))
+    const frameHeight = reals.Smaller(roomWidth / (ratio * c + s), roomHeight / (ratio * s + c))
+    const frameWidth = frameHeight * ratio
+    const scale = frameWidth / unitWidth
+
+    snapshot.Save()
+    snapshot.Translate(width / 2.0, height / 2.0)
+    if tilt != 0.0 { snapshot.Rotate(tilt) }
+    snapshot.Translate(-frameWidth / 2.0, -frameHeight / 2.0)
+    const radius = if photo {
+        if compact { 1.5 } else { 2.5 }
+    } else {
+        if compact { 2.0 } else { 3.0 }
+    }
+    const shadow = sit.Rgba { Red = 0.0 Green = 0.0 Blue = 0.0 Alpha = if dark { 0.55 } else { 0.28 } }
+    const blur = if compact { 1.5 } else { reals.Larger(2.0, margin * 0.9) }
+    const drop = if compact { 0.5 } else { blur * 0.45 }
+    snapshot.AppendOutsetShadow(0.0, 0.0, frameWidth, frameHeight, radius, shadow, 0.0, drop, 0.0, blur)
+
+    snapshot.PushRoundedClip(0.0, 0.0, frameWidth, frameHeight, radius)
+    snapshot.AppendColor(frameColor(photo, dark), 0.0, 0.0, frameWidth, frameHeight)
+    const area = frameArea { x = side * scale y = top * scale width = scale height = scale / aspect }
+    drawPicture(snapshot, texture, area)
+    if !photo {
+        drawPerforations(snapshot, frameWidth, top * scale, 0.0, dark)
+        drawPerforations(snapshot, frameWidth, bottom * scale, frameHeight - bottom * scale, dark)
+        if !compact && area.height >= 30.0 { drawPlayMark(snapshot, area) }
+    }
+    snapshot.Pop()
+
+    if photo || dark {
+        const edge = if compact { 1.0 } else { 0.8 }
+        const strength = if photo { 0.10 } else { 0.24 }
+        const line = if dark {
+            sit.Rgba { Red = 1.0 Green = 1.0 Blue = 1.0 Alpha = strength }
+        } else {
+            sit.Rgba { Red = 0.0 Green = 0.0 Blue = 0.0 Alpha = 0.10 }
+        }
+        snapshot.AppendBorder(0.0, 0.0, frameWidth, frameHeight, radius, [edge, edge, edge, edge], [line, line, line, line])
+    }
+    snapshot.Restore()
+}
+
+fn frameColor(photo bool, dark bool) sit.Rgba {
+    if photo {
+        if dark { return sit.Rgba { Red = 0.91 Green = 0.90 Blue = 0.87 Alpha = 1.0 } }
+        return sit.Rgba { Red = 0.995 Green = 0.99 Blue = 0.975 Alpha = 1.0 }
+    }
+    if dark { return sit.Rgba { Red = 0.075 Green = 0.075 Blue = 0.085 Alpha = 1.0 } }
+    sit.Rgba { Red = 0.14 Green = 0.14 Blue = 0.15 Alpha = 1.0 }
+}
+
+fn drawPicture(snapshot sit.Snapshot, texture sit.Texture, area frameArea) void {
+    var source = sourceAspect(texture)
+    if source <= 0.0 { source = area.width / area.height }
+    var width = area.width
+    var height = area.height
+    if source > width / height {
+        width = height * source
+    } else {
+        height = width / source
+    }
+    snapshot.PushClip(area.x, area.y, area.width, area.height)
+    snapshot.Save()
+    snapshot.Translate(area.x + (area.width - width) / 2.0, area.y + (area.height - height) / 2.0)
+    snapshot.AppendPaintable(texture, width, height)
+    snapshot.Restore()
+    snapshot.Pop()
+}
+
+fn drawPerforations(snapshot sit.Snapshot, width f64, band f64, y f64, dark bool) void {
+    if band < 2.0 return
+    const holeHeight = reals.Larger(1.0, band * 0.44)
+    const holeWidth = holeHeight * 1.35
+    const gap = holeWidth * 0.85
+    const count = reals.Floor((width - gap) / (holeWidth + gap))
+    if count < 1.0 return
+    const start = (width - (count * holeWidth + (count - 1.0) * gap)) / 2.0
+    const color = if dark {
+        sit.Rgba { Red = 0.44 Green = 0.44 Blue = 0.46 Alpha = 1.0 }
+    } else {
+        sit.Rgba { Red = 0.95 Green = 0.945 Blue = 0.93 Alpha = 1.0 }
+    }
+    const top = y + (band - holeHeight) / 2.0
+    var index = 0.0
+    while index < count {
+        const x = start + index * (holeWidth + gap)
+        snapshot.PushRoundedClip(x, top, holeWidth, holeHeight, holeHeight * 0.3)
+        snapshot.AppendColor(color, x, top, holeWidth, holeHeight)
+        snapshot.Pop()
+        index += 1.0
+    }
+}
+
+fn drawPlayMark(snapshot sit.Snapshot, area frameArea) void {
+    const r = reals.Smaller(area.height * 0.16, 11.0)
+    const cx = area.x + area.width - r - r * 0.45
+    const cy = area.y + area.height - r - r * 0.45
+    snapshot.PushRoundedClip(cx - r, cy - r, 2.0 * r, 2.0 * r, r)
+    snapshot.AppendColor(sit.Rgba { Red = 0.0 Green = 0.0 Blue = 0.0 Alpha = 0.55 }, cx - r, cy - r, 2.0 * r, 2.0 * r)
+    snapshot.Pop()
+    const t = r * 0.42
+    var builder = sit.NewPathBuilder()
+    builder.MoveTo(cx - t * 0.7, cy - t)
+    builder.LineTo(cx + t, cy)
+    builder.LineTo(cx - t * 0.7, cy + t)
+    builder.Close()
+    snapshot.AppendFill(builder.ToPath(), .Winding, sit.Rgba { Red = 1.0 Green = 1.0 Blue = 1.0 Alpha = 0.95 })
+}

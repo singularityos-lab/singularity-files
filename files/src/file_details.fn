@@ -1,0 +1,68 @@
+package main
+
+import sinty.collections as col
+import sinty.system as system
+import sit.gio as gio
+import std.text
+
+/// What the application shows of a file.
+struct FileDetails implements col.Cloner<FileDetails> {
+    Name String
+    IsDir bool
+    IsLink bool
+    Size i64
+    Modified i64
+    ContentType String
+    ThumbnailPath String
+
+    fn Clone(self) FileDetails {
+        FileDetails {
+            Name = text.Copy(self.Name) IsDir = self.IsDir IsLink = self.IsLink Size = self.Size Modified = self.Modified
+            ContentType = text.Copy(self.ContentType) ThumbnailPath = text.Copy(self.ThumbnailPath)
+        }
+    }
+
+    fn Icon(self) gio.Icon { gio.ContentTypeGetIcon(self.ContentType) }
+}
+
+/// Reads the details of a name without following a link.
+fn readDetails(path String) Option<FileDetails> {
+    const info = gio.Lstat(path) else { return .None }
+    .Some(FileDetails {
+        Name = gio.PathBasename(path) IsDir = modeIsDir(info.Mode) IsLink = modeIsLink(info.Mode) Size = signedSize(info.Size)
+        Modified = info.Mtime ContentType = contentTypeOf(path) ThumbnailPath = thumbnailOf(path)
+    })
+}
+
+/// Finds the largest thumbnail kept for a file, or "".
+fn thumbnailOf(path String) String {
+    const uri = gio.FilePathUri(path) else { return "" }
+    var index = 3
+    while index >= 0 {
+        const found = system.ThumbnailPath(uri, system.ThumbnailSizeAt(index))
+        if gio.FileTest(found, gio.FileTestExists()) return found
+        index -= 1
+    }
+    ""
+}
+
+/// The details of an entry that is still inside an archive.
+fn archivedDetails(entry ArchiveEntryInfo) FileDetails {
+    const name = gio.PathBasename(entry.Path)
+    var kind = "inode/directory"
+    if !entry.IsDir {
+        const guess = gio.ContentTypeGuess(.Some(text.Copy(name)), .None, 0)
+        kind = text.Copy(guess.Mime)
+    }
+    FileDetails {
+        Name = name IsDir = entry.IsDir IsLink = false Size = entry.Size Modified = entry.Mtime ContentType = kind ThumbnailPath = ""
+    }
+}
+
+/// The details of a name that cannot be read.
+fn unknownDetails(path String) FileDetails {
+    FileDetails {
+        Name = gio.PathBasename(path) IsDir = false IsLink = false Size = 0 Modified = 0
+        ContentType = "application/octet-stream" ThumbnailPath = ""
+    }
+}

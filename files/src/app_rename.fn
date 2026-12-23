@@ -1,0 +1,286 @@
+package main
+
+import sinty
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// The name being edited in place.
+struct inlineRename {
+    location String
+    name String
+    entry sit.Entry
+    label sit.Label
+    row sit.Box
+}
+
+@threadlocal
+var renaming Option<inlineRename> = .None
+
+fn takeRenaming() Option<inlineRename> {
+    renaming.Edit(fn(&held Option<inlineRename>) Option<inlineRename> { replace held with .None })
+}
+
+fn renamingActive() bool { renaming.With(fn(held Option<inlineRename>) bool { held.IsSome() }) }
+
+/// The widget of a view that shows a file, looked up by its address.
+fn widgetShowing(root sit.Widget, location String) Option<sit.WidgetRef> {
+    match rowItem(root) {
+        Some(item): { if item.Location == location { return .Some(root.AsWidget()) } }
+        None: {}
+    }
+    var child = root.GetFirstChild()
+    while true {
+        const current = child else { return .None }
+        const found = widgetShowing(current, location)
+        if found.IsSome() return found
+        child = current.GetNextSibling()
+    }
+    .None
+}
+
+fn firstLabel(root sit.Widget) Option<sit.Label> {
+    const direct = root.AsLabel()
+    if direct.IsSome() return direct
+    var child = root.GetFirstChild()
+    while true {
+        const current = child else { return .None }
+        const found = firstLabel(current)
+        if found.IsSome() return found
+        child = current.GetNextSibling()
+    }
+    .None
+}
+
+/// Puts a widget where another one was in a box.
+fn swapInBox(row sit.Box, old sit.Widget, next sit.Widget) void {
+    const before = old.GetPrevSibling()
+    row.Remove(old)
+    match before {
+        Some(previous): row.InsertChildAfter(next, previous)
+        None: row.Prepend(next)
+    }
+}
+
+/// Edits the name of a file in its row, or in a dialog when the row is not on screen.
+fn startInlineRename(item FileItem) void {
+    if renamingActive() { commitInlineRename() }
+    const ui = shownUi() else { return }
+    const mode = viewMode()
+    const root = if mode == "grid" {
+        ui.Grid.AsWidget()
+    } else {
+        if mode == "column" { ui.Browser.Root.AsWidget() } else { ui.Columns.AsWidget() }
+    }
+    const holder = widgetShowing(root, item.Location) else {
+        showRenameDialog(item)
+        return
+    }
+    const label = firstLabel(holder) else {
+        showRenameDialog(item)
+        return
+    }
+    const parent = label.GetParent() else {
+        showRenameDialog(item)
+        return
+    }
+    const row = parent.AsBox() else {
+        showRenameDialog(item)
+        return
+    }
+    const entry = sit.NewEntry()
+    entry.SetText(item.Name)
+    entry.SetHexpand(true)
+    entry.AddCssClass("inline-rename")
+    swapInBox(row, label, entry)
+    var pending Option<inlineRename> = .Some(inlineRename {
+        location = text.Copy(item.Location) name = text.Copy(item.Name) entry = entry label = label row = row
+    })
+    renaming.Edit(fn(&held Option<inlineRename>) void capture(&pending) { held = replace pending with .None })
+    const stem = stemLength(item.Name, item.IsFolder)
+    discard sit.AddIdle(200, fn() bool capture(entry, stem) {
+        discard entry.GrabFocusWithoutSelecting()
+        entry.SelectRegion(0, stem)
+        false
+    })
+    const keys = sit.NewEventControllerKey()
+    keys.SetPropagationPhase(.Capture)
+    discard keys.OnKeyPressed(fn(value u32, code u32, modifiers u32) bool {
+        discard code
+        discard modifiers
+        if value == sit.KeyReturn() || value == sit.KeyKP_Enter() {
+            commitInlineRename()
+            return true
+        }
+        if value == sit.KeyEscape() {
+            restoreInlineLabel()
+            return true
+        }
+        false
+    })
+    entry.AddController(keys)
+    const focus = sit.NewEventControllerFocus()
+    const name = sinty.WidgetKey(entry)
+    discard focus.OnLeave(fn() void capture($name) {
+        const mine = renaming.With(fn(held Option<inlineRename>) bool capture(name) { renamesIn(held, name) })
+        if mine { commitInlineRename() }
+    })
+    entry.AddController(focus)
+}
+
+fn renamesIn(held Option<inlineRename>, name String) bool {
+    match held {
+        Some(change): sinty.WidgetKey(change.entry) == name
+        None: false
+    }
+}
+
+fn restoreInlineLabel() void {
+    const change = takeRenaming() else { return }
+    swapInBox(change.row, change.entry, change.label)
+}
+
+fn commitInlineRename() void {
+    const change = takeRenaming() else { return }
+    const name = texts.Trim(change.entry.GetText())
+    swapInBox(change.row, change.entry, change.label)
+    if name == "" || name == change.name return
+    match renameTo(change.location, name) {
+        Ok(_): refreshFolder()
+        Err(problem): sit.Warning("singularity-files", "Inline rename failed: " + problem)
+    }
+}
+
+/// Gives a file another name in its folder and never replaces one that is there.
+fn renameTo(location String, name String) Result<void, String> {
+    if isAddress(location) return .Err(tr("Operation not supported"))
+    if text.Contains(name, "/") return .Err(tr("File names cannot contain “/”"))
+    const target = gio.BuildFilename(gio.PathDirname(location), name)
+    if entryExists(target) return .Err(tr("File exists"))
+    if gio.Rename(location, target) == 0 return .Ok
+    .Err(gio.ErrorStringForErrno(gio.CurrentErrno()))
+}
+
+/// The name dialog of a file: its entry, the line under it and the button.
+struct renameForm {
+    entry sit.Entry
+    message sit.Label
+    icon sit.Image
+    accept sit.Button
+}
+
+fn renameState(location String, name String, typed String) NameState {
+    const parent = locationParent(location)
+    checkName(typed, fn(wanted String) EntryKind capture(parent, name) {
+        if wanted == name || parent == "" return .Missing
+        lookupIn(parent, wanted)
+    })
+}
+
+fn paintMessage(form renameForm, message String, wrong bool) void {
+    form.message.SetLabel(message)
+    form.icon.SetVisible(message != "")
+    form.icon.SetFromIconName(if wrong { "dialog-error-symbolic" } else { "dialog-information-symbolic" })
+    const tone = if wrong { "error" } else { "dim-label" }
+    form.message.RemoveCssClass("error")
+    form.message.RemoveCssClass("dim-label")
+    form.icon.RemoveCssClass("error")
+    form.icon.RemoveCssClass("dim-label")
+    form.message.AddCssClass(tone)
+    form.icon.AddCssClass(tone)
+}
+
+fn showRenameDialog(item FileItem) void {
+    const ui = shownUi() else { return }
+    const title = if item.IsFolder { tr("Rename Folder") } else { tr("Rename File") }
+    const dialog = sinty.NewApplicationDialog(.Some(ui.Host.Application.Native), title, 440, true)
+    dialog.Window.SetTransientFor(ui.Window.Window)
+    dialog.Window.SetResizable(false)
+    const body = sit.NewBox(.Vertical, 6)
+    body.SetMarginStart(24)
+    body.SetMarginEnd(24)
+    body.SetMarginTop(6)
+    body.SetMarginBottom(8)
+    const entry = sit.NewEntry()
+    entry.SetText(item.Name)
+    entry.SetHexpand(true)
+    sinty.AttachEditableMenu(entry, true)
+    body.Append(entry)
+    const line = sit.NewBox(.Horizontal, 6)
+    line.SetSizeRequest(-1, 20)
+    const icon = sit.NewImage()
+    icon.SetPixelSize(16)
+    line.Append(icon)
+    const message = sit.NewLabel("")
+    message.SetXalign(0.0)
+    message.SetWrap(true)
+    message.SetHexpand(true)
+    message.AddCssClass("caption")
+    line.Append(message)
+    body.Append(line)
+    dialog.Content.Append(body)
+    const bar = sit.NewBox(.Horizontal, 8)
+    bar.SetMarginStart(18)
+    bar.SetMarginEnd(18)
+    bar.SetMarginBottom(16)
+    bar.SetMarginTop(4)
+    bar.SetHalign(.End)
+    bar.Append(dialog.AddCancelButton(tr("Cancel")))
+    const accept = sit.NewButtonWithLabel(tr("Rename"))
+    accept.AddCssClass("suggested-action")
+    bar.Append(accept)
+    dialog.Content.Append(bar)
+    dialog.Window.SetDefaultWidget(accept)
+    const form = renameForm { entry = entry message = message icon = icon accept = accept }
+    const location = text.Copy(item.Location)
+    const name = text.Copy(item.Name)
+    checkRename(form, location, name)
+    const checked = text.Copy(location)
+    const known = text.Copy(name)
+    discard entry.OnChanged(fn() void capture(form, $checked, $known) { checkRename(form, checked, known) })
+    const press = sinty.NewCallback<bool>(fn(pressed bool) void capture(dialog, form, $location, $name) {
+        discard pressed
+        submitRename(dialog, form, location, name)
+    })
+    const typed = press.Clone()
+    discard accept.OnClicked(fn() void capture($press) { press.Call(true) })
+    discard entry.OnActivate(fn() void capture($typed, accept) { if accept.GetSensitive() { typed.Call(true) } })
+    dialog.Window.Present()
+    discard entry.GrabFocus()
+    entry.SelectRegion(0, stemLength(item.Name, item.IsFolder))
+}
+
+fn isEmptyName(state NameState) bool {
+    match state {
+        Empty: true
+        _: false
+    }
+}
+
+fn checkRename(form renameForm, location String, name String) void {
+    const typed = form.entry.GetText()
+    const found = renameState(location, name, typed)
+    const blocks = found.Blocks()
+    const wrong = blocks && !isEmptyName(found)
+    paintMessage(form, nameMessage(found, typed), wrong)
+    form.entry.RemoveCssClass("dim-label")
+    if wrong { form.entry.AddCssClass("error") } else { form.entry.RemoveCssClass("error") }
+    form.accept.SetSensitive(!blocks)
+}
+
+fn submitRename(dialog sinty.AppDialog, form renameForm, location String, name String) void {
+    const typed = form.entry.GetText()
+    if renameState(location, name, typed).Blocks() return
+    const wanted = texts.Trim(typed)
+    if wanted != name {
+        match renameTo(location, wanted) {
+            Ok(_): refreshFolder()
+            Err(problem): {
+                paintMessage(form, problem, true)
+                return
+            }
+        }
+    }
+    dialog.CloseDialog()
+}

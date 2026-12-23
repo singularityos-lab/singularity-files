@@ -1,0 +1,49 @@
+package main
+
+import sinty
+import sinty.collections as col
+import std.text
+import texts
+
+struct pluginState {
+    actions col.Vec<sinty.FileAction>
+    loaded bool
+}
+
+@threadlocal
+var plugins pluginState = pluginState { actions = col.NewVec<sinty.FileAction>() loaded = false }
+
+/// The actions other applications add to the menu of these files.
+fn pluginActionsFor(contentTypes texts.List) col.Vec<sinty.FileAction> {
+    const known = plugins.With(fn(s pluginState) bool { s.loaded })
+    if !known {
+        var pending Option<col.Vec<sinty.FileAction>> = .Some(sinty.LoadFileActions())
+        plugins.Edit(fn(&s pluginState) void capture(&pending) {
+            const read = replace pending with .None else { return }
+            s.actions = read
+            s.loaded = true
+        })
+    }
+    plugins.With(fn(s pluginState) col.Vec<sinty.FileAction> capture(contentTypes) {
+        var matching = col.NewVec<sinty.FileAction>()
+        s.actions.Each(fn(index i32, entry sinty.FileAction) void capture(&matching, contentTypes) {
+            discard index
+            if entry.MatchesAll(contentTypes) { matching.Push(entry.Clone()) }
+        })
+        matching
+    })
+}
+
+/// Tells whether the pictures of videos are on; they are, unless the person turned the plugin off.
+fn videoThumbnailsOn() bool {
+    const settings = sinty.SafeSettings("dev.sinty.desktop") else { return true }
+    if settings.GetStrv("enabled-plugins").Contains("video-thumbnails") return true
+    !settings.GetStrv("disabled-plugins").Contains("video-thumbnails")
+}
+
+/// Tells whether a file gets its picture from a frame of the video.
+fn hasVideoThumbnail(item FileItem) bool {
+    if item.IsFolder || !text.StartsWith(item.ContentType, "video/") return false
+    if item.Size > 17592186044416 return false
+    videoThumbnailsOn()
+}

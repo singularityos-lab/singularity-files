@@ -1,0 +1,209 @@
+package main
+
+import sinty.collections as col
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+/// A row of a folder: a path, or an address such as smb://host/share.
+struct FileItem implements col.Cloner<FileItem> {
+    Key u64
+    Location String
+    Name String
+    IsFolder bool
+    IsLink bool
+    HasSize bool
+    Size i64
+    Modified i64
+    ContentType String
+    Owner String
+    IconName String
+    OriginalPath String
+    Thumbnail String
+    HealthMark bool
+
+    fn Clone(self) FileItem {
+        FileItem {
+            Key = self.Key Location = text.Copy(self.Location) Name = text.Copy(self.Name) IsFolder = self.IsFolder IsLink = self.IsLink
+            HasSize = self.HasSize Size = self.Size Modified = self.Modified ContentType = text.Copy(self.ContentType)
+            Owner = text.Copy(self.Owner) IconName = text.Copy(self.IconName) OriginalPath = text.Copy(self.OriginalPath)
+            Thumbnail = text.Copy(self.Thumbnail)            HealthMark = self.HealthMark
+        }
+    }
+
+    /// The path of the item, or "" for an address.
+    fn Path(self) String { if isAddress(self.Location) { "" } else { text.Copy(self.Location) } }
+
+    fn Uri(self) String { locationUri(self.Location) }
+}
+
+@threadlocal
+var itemTable col.Map<FileItem> = col.NewMap<FileItem>()
+
+@threadlocal
+var lastItemKey u64 = 0
+
+fn withoutEnd(value String, ending String) String {
+    if !text.EndsWith(value, ending) return text.Copy(value)
+    texts.Slice(value, 0, text.ByteLen(value) - text.ByteLen(ending))
+}
+
+/// Tells whether a location is an address rather than a path.
+fn isAddress(location String) bool { text.Contains(location, "://") }
+
+fn locationUri(location String) String {
+    if isAddress(location) return text.Copy(location)
+    const uri = gio.FilePathUri(location) else { return "file://" + location }
+    uri
+}
+
+/// Turns an address of a local file into its path and keeps any other address.
+fn locationOf(uri String) String {
+    if !text.StartsWith(uri, "file://") return text.Copy(uri)
+    const path = gio.FileUriPath(uri) else { return text.Copy(uri) }
+    path
+}
+
+fn locationName(location String) String {
+    if !isAddress(location) return gio.PathBasename(location)
+    const parts = texts.Split(withoutEnd(location, "/"), 47)
+    const last = parts.At(parts.Len() - 1)
+    const plain = gio.UriUnescape(last, "", false) else { return last }
+    plain
+}
+
+/// The folder that holds a location, or "" at a root.
+fn locationParent(location String) String {
+    if !isAddress(location) {
+        if location == "/" || location == "" return ""
+        return gio.PathDirname(location)
+    }
+    const scheme = gio.UriFileScheme(location)
+    const rest = withoutEnd(texts.Slice(location, text.ByteLen(scheme) + 3, text.ByteLen(location)), "/")
+    if rest == "" return ""
+    var cut = text.ByteLen(rest)
+    while cut > 0 && texts.ByteAt(rest, cut - 1) != 47 { cut -= 1 }
+    if cut == 0 return scheme + "://"
+    scheme + "://" + texts.Slice(rest, 0, cut - 1)
+}
+
+fn locationExists(location String) bool { isAddress(location) || gio.FileTest(location, gio.FileTestExists()) }
+
+fn itemName(key u64) String { format.U64(key) }
+
+/// Gives an item its number and keeps it for the rows that show it.
+fn keepItem($item FileItem) u64 {
+    const key = lastItemKey.Edit(fn(&last u64) u64 {
+        last += 1
+        last
+    })
+    var held = item
+    held.Key = key
+    var pending Option<FileItem> = .Some($held)
+    itemTable.Edit(fn(&items col.Map<FileItem>) void capture(key, &pending) {
+        const taken = replace pending with .None
+        match taken {
+            Some(found): items.Set(itemName(key), $found)
+            None: {}
+        }
+    })
+    key
+}
+
+fn itemOf(key u64) Option<FileItem> {
+    itemTable.With(fn(items col.Map<FileItem>) Option<FileItem> capture(key) { col.Get(items, itemName(key)) })
+}
+
+fn dropItem(key u64) void { itemTable.Edit(fn(&items col.Map<FileItem>) void capture(key) { discard items.Remove(itemName(key)) }) }
+
+/// Reads what the views show of a path.
+fn readItem(path String) Option<FileItem> {
+    const link = gio.Lstat(path) else { return .None }
+    const isLink = modeIsLink(link.Mode)
+    var isFolder = modeIsDir(link.Mode)
+    var size = signedSize(link.Size)
+    var modified = link.Mtime
+    var owner = link.Uid
+    if isLink {
+        match gio.Stat(path) {
+            Ok(target): {
+                isFolder = modeIsDir(target.Mode)
+                size = signedSize(target.Size)
+                modified = target.Mtime
+                owner = target.Uid
+            }
+            Err(_): {}
+        }
+    }
+    const kind = if isFolder { "inode/directory" } else { contentTypeOf(path) }
+    .Some(FileItem {
+        Key = 0 Location = text.Copy(path) Name = gio.PathBasename(path) IsFolder = isFolder IsLink = isLink HasSize = true Size = size
+        Modified = modified ContentType = kind Owner = ownerName(owner) IconName = "" OriginalPath = "" Thumbnail = thumbnailOf(path)
+        HealthMark = false
+    })
+}
+
+@threadlocal
+var ownerNames col.Map<String> = col.NewMap<String>()
+
+fn ownerName(uid u32) String {
+    const key = format.U32(uid)
+    const known = ownerNames.With(fn(names col.Map<String>) Option<String> capture(key) {
+        var found Option<String> = .None
+        names.Visit(key, fn(name String) void capture(&found) { found = .Some(text.Copy(name)) })
+        found
+    })
+    match known {
+        Some(name): { return name }
+        None: {}
+    }
+    const name = userNameOf(uid)
+    const kept = text.Copy(name)
+    ownerNames.Edit(fn(&names col.Map<String>) void capture(key, kept) { names.Set(key, text.Copy(kept)) })
+    name
+}
+
+/// Finds the login name of a user number in the user database.
+fn userNameOf(uid u32) String {
+    const wanted = format.U32(uid)
+    const table = gio.ReadTextFile("/etc/passwd", 4194304) else { return "" }
+    const lines = texts.Split(table, 10)
+    var index = 0
+    while index < lines.Len() {
+        const fields = texts.Split(lines.At(index), 58)
+        index += 1
+        if fields.Len() > 2 && fields.At(2) == wanted return fields.At(0)
+    }
+    ""
+}
+
+/// The icon of an item as the current icon theme shows it.
+fn itemIcon(item FileItem) gio.Icon {
+    if item.IconName != "" return gio.NewThemedIcon(item.IconName)
+    if item.IsFolder {
+        const special = specialFolderIcon(item.Path())
+        if special != "" return gio.NewThemedIconWithDefaultFallbacks(special)
+    }
+    gio.ContentTypeGetIcon(item.ContentType)
+}
+
+/// The icon of a folder with a role of its own, such as Documents.
+fn specialFolderIcon(path String) String {
+    if path == "" return ""
+    if path == gio.HomeDirectory() return "user-home"
+    if isSpecial(path, .Desktop) return "user-desktop"
+    if isSpecial(path, .Documents) return "folder-documents"
+    if isSpecial(path, .Download) return "folder-download"
+    if isSpecial(path, .Music) return "folder-music"
+    if isSpecial(path, .Pictures) return "folder-pictures"
+    if isSpecial(path, .PublicShare) return "folder-publicshare"
+    if isSpecial(path, .Templates) return "folder-templates"
+    if isSpecial(path, .Videos) return "folder-videos"
+    ""
+}
+
+fn isSpecial(path String, directory gio.UserDirectory) bool {
+    const found = gio.GetUserSpecialDir(directory) else { return false }
+    text.Equal(found, path)
+}

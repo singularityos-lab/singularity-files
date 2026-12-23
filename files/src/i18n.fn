@@ -1,0 +1,9 @@
+package main
+
+import sinty.i18n as i18n
+import sit.gio as gio
+
+fn tr(message String) String { gio.Gettext(message) }
+
+/// Translates a message that has a singular and a plural form.
+fn trN(singular String, plural String, count i32) String { i18n.TrNIn("singularity-files", singular, plural, count) }

@@ -1,0 +1,292 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+struct newFolderState {
+    templates col.Vec<FolderTemplate>
+    chosen i32
+    autoName String
+    busy bool
+}
+
+@threadlocal
+var newFolderForms col.Map<newFolderState> = col.NewMap<newFolderState>()
+
+struct newFolderForm {
+    key String
+    folder String
+    dialog sinty.AppDialog
+    name sit.Entry
+    icon sit.Image
+    messageIcon sit.Image
+    message sit.Label
+    create sit.Button
+    group sinty.PreferencesGroup
+
+    fn Clone(self) newFolderForm {
+        newFolderForm {
+            key = text.Copy(self.key) folder = text.Copy(self.folder) dialog = self.dialog name = self.name icon = self.icon
+            messageIcon = self.messageIcon message = self.message create = self.create group = self.group
+        }
+    }
+
+    fn mutate(self, change fn(&newFolderState) void) void {
+        const key = text.Copy(self.key)
+        newFolderForms.Edit(fn(&forms col.Map<newFolderState>) void capture(key, change) { discard forms.Edit(key, change) })
+    }
+
+    fn busy(self) bool {
+        var busy = false
+        self.mutate(fn(&state newFolderState) void capture(&busy) { busy = state.busy })
+        busy
+    }
+
+    fn template(self) FolderTemplate {
+        var found Option<FolderTemplate> = .None
+        self.mutate(fn(&state newFolderState) void capture(&found) {
+            if state.chosen < state.templates.Len() { found = .Some(col.At(state.templates, state.chosen)) }
+        })
+        const template = found else { return emptyTemplate() }
+        template
+    }
+
+    fn unused(self, name String) String {
+        const folder = text.Copy(self.folder)
+        uniqueName(name, fn(candidate String) EntryKind capture(folder) { lookupIn(folder, candidate) })
+    }
+
+    fn choose(self, index i32) void {
+        self.mutate(fn(&state newFolderState) void capture(index) { state.chosen = index })
+        const template = self.template()
+        self.group.SetDescription(template.Summary)
+        self.icon.SetFromIconName(templateIcon(template.IconName))
+        const wanted = if template.FolderName != "" { text.Copy(template.FolderName) } else { tr("New Folder") }
+        var auto = ""
+        self.mutate(fn(&state newFolderState) void capture(&auto) { auto = text.Copy(state.autoName) })
+        const typed = self.name.GetText()
+        if typed == auto || texts.Trim(typed) == "" { self.suggest(self.unused(wanted)) }
+    }
+
+    fn suggest(self, name String) void {
+        self.mutate(fn(&state newFolderState) void capture(name) { state.autoName = text.Copy(name) })
+        self.name.SetText(name)
+    }
+
+    fn validate(self) NameState {
+        const folder = text.Copy(self.folder)
+        const typed = self.name.GetText()
+        const state = checkName(typed, fn(candidate String) EntryKind capture(folder) { lookupIn(folder, candidate) })
+        self.show(nameMessage(state, typed), state.Blocks() && state != .Empty)
+        self.create.SetSensitive(!state.Blocks() && !self.busy())
+        state
+    }
+
+    fn show(self, message String, wrong bool) void {
+        self.message.SetLabel(message)
+        self.messageIcon.SetVisible(message != "")
+        self.messageIcon.SetFromIconName(if wrong { "dialog-error-symbolic" } else { "dialog-information-symbolic" })
+        const gone = if wrong { "dim-label" } else { "error" }
+        const added = if wrong { "error" } else { "dim-label" }
+        self.message.RemoveCssClass(gone)
+        self.message.AddCssClass(added)
+        self.messageIcon.RemoveCssClass(gone)
+        self.messageIcon.AddCssClass(added)
+        if wrong { self.name.AddCssClass("error") } else { self.name.RemoveCssClass("error") }
+    }
+
+    fn submit(self, created sinty.Callback<String>) void {
+        if self.busy() || self.validate().Blocks() return
+        const target = gio.BuildFilename(self.folder, texts.Trim(self.name.GetText()))
+        self.mutate(fn(&state newFolderState) void { state.busy = true })
+        self.create.SetSensitive(false)
+        self.name.SetSensitive(false)
+        const template = self.template()
+        const place = text.Copy(target)
+        const form = self.Clone()
+        const heard = created.Clone()
+        discard sinty.RunWithResult<String>(
+            fn() String capture($template, $place) {
+                const now = gio.NewDateTimeNowLocal() else { return "" }
+                createFromTemplate(template, place, now) else problem { return text.Copy(problem.Message) }
+                ""
+            },
+            fn(problem String) void capture($form, $heard, $target) {
+                form.mutate(fn(&state newFolderState) void { state.busy = false })
+                form.name.SetSensitive(true)
+                if problem == "" {
+                    heard.Call(target)
+                    form.dialog.CloseDialog()
+                    return
+                }
+                discard form.validate()
+                form.show(problem, true)
+                discard form.name.GrabFocus()
+            })
+    }
+}
+
+fn templateIcon(name String) String {
+    const display = sit.DisplayGetDefault() else { return "folder" }
+    if sit.IconThemeGetForDisplay(display).HasIcon(name) { text.Copy(name) } else { "folder" }
+}
+
+/// Asks for the name and the template of a new folder; created hears the path of the folder made.
+fn showNewFolder(application sit.Application, parent Option<sit.Window>, folder String, $created fn(String) void) void {
+    const dialog = sinty.NewApplicationDialog(.Some(application), tr("New Folder"), 560, true)
+    match parent {
+        Some(owner): dialog.Window.SetTransientFor(owner)
+        None: {}
+    }
+    dialog.Window.SetResizable(false)
+    var templates = col.NewVec<FolderTemplate>()
+    templates.Push(emptyTemplate())
+    const builtin = loadBuiltinTemplates()
+    var index = 0
+    while index < builtin.Len() {
+        templates.Push(col.At(builtin, index))
+        index += 1
+    }
+    const personal = loadUserTemplates(userTemplatesDir())
+    index = 0
+    while index < personal.Len() {
+        templates.Push(col.At(personal, index))
+        index += 1
+    }
+    const count = templates.Len()
+
+    const body = dialogBody()
+    dialog.Content.Append(body)
+    const header = sit.NewBox(.Horizontal, 16)
+    header.SetMarginStart(6)
+    header.SetMarginEnd(6)
+    const icon = dialogIcon("folder")
+    header.Append(icon)
+    const fields = sit.NewBox(.Vertical, 6)
+    fields.SetHexpand(true)
+    fields.SetValign(.Center)
+    const where = sit.NewLabel(gio.StrdupPrintf(tr("In %s"), [gio.PrintfS(folderLabel(folder))]))
+    where.SetXalign(0.0)
+    where.SetEllipsize(.Middle)
+    where.AddCssClass("dim-label")
+    where.SetTooltipText(folder)
+    fields.Append(where)
+    const name = sit.NewEntry()
+    name.SetHexpand(true)
+    name.SetPlaceholderText(tr("Folder name"))
+    name.SetActivatesDefault(false)
+    sinty.AttachEditableMenu(name, true)
+    fields.Append(name)
+    const line = newMessageLine()
+    fields.Append(line.root)
+    header.Append(fields)
+    body.Append(header)
+
+    const group = sinty.NewDescribedPreferencesGroup(tr("Template"), col.At(templates, 0).Summary)
+    const button = sit.NewButtonWithLabel(tr("Create"))
+    button.AddCssClass("suggested-action")
+    const form = newFolderForm {
+        key = sinty.WidgetKey(dialog.Window) folder = text.Copy(folder) dialog = dialog name = name icon = icon
+        messageIcon = line.icon message = line.label create = button group = group
+    }
+
+    const flow = sit.NewFlowBox()
+    flow.SetSelectionMode(.None)
+    flow.SetHomogeneous(true)
+    flow.SetMinChildrenPerLine(5)
+    flow.SetMaxChildrenPerLine(5)
+    flow.SetColumnSpacing(6)
+    flow.SetRowSpacing(6)
+    flow.SetMarginTop(8)
+    flow.SetMarginBottom(8)
+    flow.SetMarginStart(8)
+    flow.SetMarginEnd(8)
+    var first Option<sit.ToggleButton> = .None
+    index = 0
+    while index < count {
+        const card = templateCard(col.At(templates, index), index, form.Clone())
+        match first {
+            Some(leader): card.SetGroup(leader)
+            None: {
+                card.SetActive(true)
+                first = .Some(card)
+            }
+        }
+        flow.Append(card)
+        index += 1
+    }
+    if count > 15 {
+        const scroll = sit.NewScrolledWindow()
+        scroll.SetPolicy(.Never, .Automatic)
+        scroll.SetPropagateNaturalHeight(true)
+        scroll.SetMaxContentHeight(360)
+        scroll.SetChild(flow)
+        group.AddRow(scroll)
+    } else {
+        group.AddRow(flow)
+    }
+    group.AsWidget().SetVisible(count > 1)
+    body.Append(group.AsWidget())
+
+    var pending Option<newFolderState> = .Some(newFolderState { templates = $templates chosen = 0 autoName = "" busy = false })
+    const key = text.Copy(form.key)
+    newFolderForms.Edit(fn(&forms col.Map<newFolderState>) void capture(key, &pending) {
+        const state = replace pending with .None
+        const kept = state else { return }
+        forms.Set(key, $kept)
+    })
+    const dying = text.Copy(form.key)
+    discard dialog.Window.OnDestroy(fn() void capture($dying) {
+        newFolderForms.Edit(fn(&forms col.Map<newFolderState>) void capture(dying) { discard forms.Remove(dying) })
+    })
+
+    const bar = dialogButtons()
+    bar.Append(dialog.AddCancelButton(""))
+    bar.Append(button)
+    dialog.Content.Append(bar)
+    dialog.Window.SetDefaultWidget(button)
+
+    const heard = sinty.NewCallback<String>($created)
+    const onName = form.Clone()
+    discard name.OnChanged(fn() void capture($onName) { discard onName.validate() })
+    const onEnter = form.Clone()
+    const enterHeard = heard.Clone()
+    discard name.OnActivate(fn() void capture($onEnter, $enterHeard) { onEnter.submit(enterHeard) })
+    const onClick = form.Clone()
+    discard button.OnClicked(fn() void capture($onClick, $heard) { onClick.submit(heard) })
+    form.suggest(form.unused(tr("New Folder")))
+    discard form.validate()
+    dialog.Window.Present()
+    discard name.GrabFocus()
+    name.SelectRegion(0, -1)
+}
+
+fn templateCard(template FolderTemplate, index i32, $form newFolderForm) sit.ToggleButton {
+    const card = sit.NewToggleButton()
+    card.AddCssClass("flat")
+    card.AddCssClass("files-template-card")
+    card.SetTooltipText(template.Summary)
+    const box = sit.NewBox(.Vertical, 6)
+    box.AddCssClass("files-template-body")
+    const icon = sit.NewImageFromIconName(templateIcon(template.IconName))
+    icon.SetPixelSize(48)
+    box.Append(icon)
+    const label = sit.NewLabel(template.Name)
+    label.AddCssClass("caption")
+    label.SetJustify(.Center)
+    label.SetWrap(true)
+    label.SetLines(2)
+    label.SetEllipsize(.End)
+    label.SetMaxWidthChars(11)
+    label.SetWidthChars(9)
+    box.Append(label)
+    card.SetChild(box)
+    discard card.OnToggled(fn() void capture(card, index, $form) {
+        if card.GetActive() { form.choose(index) }
+    })
+    card
+}

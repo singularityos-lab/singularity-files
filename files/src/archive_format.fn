@@ -1,0 +1,301 @@
+package main
+
+import reals
+import sit.gio as gio
+import std.bytes
+import std.format
+import std.text
+import texts
+
+/// The kinds of archive the application knows.
+enum ArchiveKind {
+    Unknown
+    Zip
+    SevenZip
+    Tar
+    TarGz
+    TarBz2
+    TarXz
+    TarZst
+    Rar
+    Iso
+    Cpio
+    CompressedFile
+}
+
+fn archiveKinds() [12]ArchiveKind {
+    [.Unknown, .Zip, .SevenZip, .Tar, .TarGz, .TarBz2, .TarXz, .TarZst, .Rar, .Iso, .Cpio, .CompressedFile]
+}
+
+methods ArchiveKind {
+    fn CanWrite(self) bool {
+        match self {
+            Zip: true
+            SevenZip: true
+            Tar: true
+            TarGz: true
+            TarBz2: true
+            TarXz: true
+            TarZst: true
+            _: false
+        }
+    }
+
+    fn Extension(self) String {
+        match self {
+            Zip: ".zip"
+            SevenZip: ".7z"
+            Tar: ".tar"
+            TarGz: ".tar.gz"
+            TarBz2: ".tar.bz2"
+            TarXz: ".tar.xz"
+            TarZst: ".tar.zst"
+            Rar: ".rar"
+            Iso: ".iso"
+            Cpio: ".cpio"
+            _: ""
+        }
+    }
+
+    fn Label(self) String {
+        match self {
+            Zip: "ZIP"
+            SevenZip: "7z"
+            Tar: "tar"
+            TarGz: "tar.gz"
+            TarBz2: "tar.bz2"
+            TarXz: "tar.xz"
+            TarZst: "tar.zst"
+            Rar: "RAR"
+            Iso: "ISO"
+            Cpio: "cpio"
+            CompressedFile: tr("Compressed file")
+            Unknown: tr("Unknown")
+        }
+    }
+
+    /// The libarchive name of the format, or "" when it cannot be written.
+    fn WriterFormat(self) String {
+        match self {
+            Zip: "zip"
+            SevenZip: "7zip"
+            _: if self.CanWrite() { "paxr" } else { "" }
+        }
+    }
+
+    /// The libarchive name of the compression filter, or "".
+    fn WriterFilter(self) String {
+        match self {
+            TarGz: "gzip"
+            TarBz2: "bzip2"
+            TarXz: "xz"
+            TarZst: "zstd"
+            _: ""
+        }
+    }
+
+    fn HasLevels(self) bool { self.CanWrite() && !self.isTar() }
+
+    fn CanStore(self) bool {
+        match self {
+            Zip: true
+            SevenZip: true
+            _: false
+        }
+    }
+
+    fn isTar(self) bool {
+        match self {
+            Tar: true
+            _: false
+        }
+    }
+}
+
+enum CompressionLevel {
+    Store
+    Fast
+    Normal
+    Best
+}
+
+methods CompressionLevel {
+    fn Label(self) String {
+        match self {
+            Store: tr("No Compression")
+            Fast: tr("Fast")
+            Best: tr("Smallest")
+            Normal: tr("Normal")
+        }
+    }
+}
+
+/// Tells whether a content type is an archive.
+fn isArchiveType(contentType String) bool {
+    const known = texts.Split("application/zip application/x-zip-compressed application/x-tar " +
+        "application/x-compressed-tar application/x-bzip-compressed-tar application/x-bzip2-compressed-tar " +
+        "application/x-xz-compressed-tar application/x-lzma-compressed-tar application/x-zstd-compressed-tar " +
+        "application/x-7z-compressed application/x-rar application/x-rar-compressed application/vnd.rar " +
+        "application/x-cd-image application/x-iso9660-image application/vnd.efi.iso application/x-cpio " +
+        "application/gzip application/x-gzip application/x-bzip2 application/x-bzip application/x-xz " +
+        "application/zstd application/x-zstd application/x-lzip application/x-lzma " +
+        "application/vnd.ms-cab-compressed application/x-archive", 32)
+    known.Contains(contentType)
+}
+
+fn isArchiveName(name String) bool { archiveKindFromName(name) != .Unknown || splitFirstVolume(name) != "" }
+
+/// Returns the name without ".001" when it is the first of several volumes, or "".
+fn splitFirstVolume(name String) String {
+    const size = text.ByteLen(name)
+    if size > 4 && endsWith(name, ".001") return texts.Slice(name, 0, size - 4)
+    ""
+}
+
+fn endsWithAny(name String, suffixes String) bool {
+    const list = texts.Split(suffixes, 32)
+    var index = 0
+    while index < list.Len() {
+        if endsWith(name, list.At(index)) return true
+        index += 1
+    }
+    false
+}
+
+/// Tells the kind of an archive by its name.
+fn archiveKindFromName(name String) ArchiveKind {
+    var lower = texts.Lower(name)
+    const inner = splitFirstVolume(lower)
+    if inner != "" { lower = inner }
+    if endsWithAny(lower, ".tar.gz .tgz") return .TarGz
+    if endsWithAny(lower, ".tar.bz2 .tbz2 .tbz") return .TarBz2
+    if endsWithAny(lower, ".tar.xz .txz") return .TarXz
+    if endsWithAny(lower, ".tar.zst .tzst") return .TarZst
+    if endsWith(lower, ".tar") return .Tar
+    if endsWith(lower, ".zip") return .Zip
+    if endsWith(lower, ".7z") return .SevenZip
+    if endsWith(lower, ".rar") return .Rar
+    if endsWith(lower, ".iso") return .Iso
+    if endsWith(lower, ".cpio") return .Cpio
+    if endsWithAny(lower, ".gz .bz2 .xz .zst .lz .lzma") return .CompressedFile
+    .Unknown
+}
+
+fn headMatches(head bytes.Bytes, offset u64, pattern String) bool {
+    const wanted = texts.Split(pattern, 32)
+    var index = 0
+    var at = offset
+    while index < wanted.Len() {
+        const value = head.At(at) else { return false }
+        if texts.FormatUnsigned(value, 16) != wanted.At(index) return false
+        index += 1
+        at += 1
+    }
+    true
+}
+
+/// Tells the kind of an archive by its first bytes, then by its name.
+fn archiveKindFromMagic(head bytes.Bytes, name String) ArchiveKind {
+    if headMatches(head, 0, "50 4b 3 4") || headMatches(head, 0, "50 4b 5 6") || headMatches(head, 0, "50 4b 7 8") return .Zip
+    if headMatches(head, 0, "37 7a bc af 27 1c") return .SevenZip
+    if headMatches(head, 0, "52 61 72 21 1a 7") return .Rar
+    const named = archiveKindFromName(name)
+    const packed = named.WriterFilter() != ""
+    if headMatches(head, 0, "1f 8b") return if packed { ArchiveKind.TarGz } else { ArchiveKind.CompressedFile }
+    if headMatches(head, 0, "42 5a 68") return if packed { ArchiveKind.TarBz2 } else { ArchiveKind.CompressedFile }
+    if headMatches(head, 0, "fd 37 7a 58 5a 0") return if packed { ArchiveKind.TarXz } else { ArchiveKind.CompressedFile }
+    if headMatches(head, 0, "28 b5 2f fd") return if packed { ArchiveKind.TarZst } else { ArchiveKind.CompressedFile }
+    if headMatches(head, 257, "75 73 74 61 72") return .Tar
+    if headMatches(head, 32769, "43 44 30 30 31") return .Iso
+    if headMatches(head, 0, "30 37 30 37 30") {
+        if headMatches(head, 5, "31") || headMatches(head, 5, "32") || headMatches(head, 5, "37") return .Cpio
+    }
+    named
+}
+
+/// Tells the kind of an archive on disk.
+fn detectArchive(path String) ArchiveKind {
+    const name = gio.PathBasename(path)
+    const head = gio.FileReadPrefix(path, 32784) else { return archiveKindFromName(name) }
+    archiveKindFromMagic(head, name)
+}
+
+/// Lists the volumes of an archive split into numbered parts, or the archive alone.
+fn volumePaths(path String) texts.List {
+    var parts = texts.NewList()
+    const stem = splitFirstVolume(path)
+    if stem == "" {
+        parts.Append(text.Copy(path))
+        return parts
+    }
+    var number = 1
+    while number < 10000 {
+        const part = stem + "." + padNumber(number)
+        if !gio.FileTest(part, gio.FileTestExists()) break
+        parts.Append($part)
+        number += 1
+    }
+    parts
+}
+
+fn padNumber(number i32) String { texts.Replace(texts.PadLeft(format.I32(number), 3), " ", "0") }
+
+/// Returns the name of an archive without its extension.
+fn archiveStem(name String) String {
+    const inner = splitFirstVolume(name)
+    const whole = if inner != "" { inner } else { text.Copy(name) }
+    const lower = texts.Lower(whole)
+    const size = text.ByteLen(whole)
+    const known = texts.Split(".tar.gz .tar.bz2 .tar.xz .tar.zst .tgz .tbz2 .tbz .txz .tzst " +
+        ".tar .zip .7z .rar .iso .cpio .gz .bz2 .xz .zst .lz .lzma", 32)
+    var index = 0
+    while index < known.Len() {
+        const extension = known.At(index)
+        index += 1
+        if endsWith(lower, extension) && size > text.ByteLen(extension) {
+            return texts.Slice(whole, 0, size - text.ByteLen(extension))
+        }
+    }
+    whole
+}
+
+/// Writes the libarchive options for a kind and a level.
+fn archiveOptions(kind ArchiveKind, level CompressionLevel, encrypt bool) String {
+    const number = format.I32(numericLevel(kind, level))
+    match kind {
+        Zip: {
+            const packing = if level == .Store {
+                "zip:compression=store"
+            } else {
+                "zip:compression=deflate,zip:compression-level=" + number
+            }
+            if encrypt { packing + ",zip:encryption=aes256" } else { packing }
+        }
+        SevenZip: if level == .Store { "7zip:compression=store" } else { "7zip:compression=lzma2,7zip:compression-level=" + number }
+        _: {
+            const filter = kind.WriterFilter()
+            if filter == "" { "" } else { filter + ":compression-level=" + number }
+        }
+    }
+}
+
+fn numericLevel(kind ArchiveKind, level CompressionLevel) i32 {
+    match level {
+        Store: 0
+        Fast: 1
+        Best: if kind == .TarZst { 19 } else { 9 }
+        Normal: {
+            if kind == .TarZst return 3
+            if kind == .SevenZip return 5
+            6
+        }
+    }
+}
+
+/// Says how much smaller an archive is than its content, or "".
+fn ratioText(compressed i64, uncompressed i64) String {
+    if uncompressed <= 0 return ""
+    const percent = 100.0 * reals.Of(compressed) / reals.Of(uncompressed)
+    if percent >= 100.0 return gio.StrdupPrintf(tr("%.0f%% of the original size"), [gio.PrintfF(percent)])
+    gio.StrdupPrintf(tr("%.0f%% of the original size, %.0f%% saved"), [gio.PrintfF(percent), gio.PrintfF(100.0 - percent)])
+}

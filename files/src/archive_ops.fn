@@ -1,0 +1,988 @@
+package main
+
+import sinty.collections as col
+import sit.gio as gio
+import std.bytes
+import std.concurrent
+import std.fs
+import std.text
+import texts
+
+extern c fn readerNew(raw i32) *void as files_reader_new
+extern c fn readerFree(reader *void) void as files_reader_free
+extern c fn readerPassphrase(reader *void, value *const u8) void as files_reader_passphrase
+extern c fn readerAsk(reader *void, ask *void, data *void) void as files_reader_ask
+extern c fn readerAnswer(reader *void, value *const u8) void as files_reader_answer
+extern c fn readerVolume(reader *void, path *const u8) i32 as files_reader_volume
+extern c fn readerOpen(reader *void) i32 as files_reader_open
+extern c fn readerNext(reader *void) i32 as files_reader_next
+extern c fn readerSkip(reader *void) void as files_reader_skip
+extern c fn readerError(reader *void) *const u8 as files_reader_error
+extern c fn readerFormat(reader *void) *const u8 as files_reader_format
+extern c fn readerFilter(reader *void) *const u8 as files_reader_filter
+extern c fn readerEncrypted(reader *void) i32 as files_reader_encrypted
+extern c fn readerPosition(reader *void) i64 as files_reader_position
+extern c fn readerClose(reader *void) i32 as files_reader_close
+extern c fn entryPath(reader *void) *const u8 as files_entry_path
+extern c fn entrySymlink(reader *void) *const u8 as files_entry_symlink
+extern c fn entryHardlink(reader *void) *const u8 as files_entry_hardlink
+extern c fn entrySetPath(reader *void, path *const u8) void as files_entry_set_path
+extern c fn entrySetHardlink(reader *void, path *const u8) void as files_entry_set_hardlink
+extern c fn entryKind(reader *void) i32 as files_entry_kind
+extern c fn entrySize(reader *void) i64 as files_entry_size
+extern c fn entryMtime(reader *void) i64 as files_entry_mtime
+extern c fn entryEncrypted(reader *void) i32 as files_entry_encrypted
+extern c fn diskNew() *void as files_disk_new
+extern c fn diskHeader(disk *void, reader *void) i32 as files_disk_header
+extern c fn diskCopy(disk *void, reader *void) i64 as files_disk_copy
+extern c fn diskFinish(disk *void) void as files_disk_finish
+extern c fn diskError(disk *void) *const u8 as files_disk_error
+extern c fn diskFree(disk *void) void as files_disk_free
+extern c fn writerNew() *void as files_writer_new
+extern c fn writerFree(writer *void) void as files_writer_free
+extern c fn writerFormat(writer *void, name *const u8) i32 as files_writer_format
+extern c fn writerFilter(writer *void, name *const u8) i32 as files_writer_filter
+extern c fn writerOptions(writer *void, options *const u8) i32 as files_writer_options
+extern c fn writerPassphrase(writer *void, value *const u8) void as files_writer_passphrase
+extern c fn writerOpen(writer *void, path *const u8, volume i64) i32 as files_writer_open
+extern c fn writerEntry(
+    writer *void, path *const u8, kind i32, target *const u8, size i64, mtime i64, perm u32
+) i32 as files_writer_entry
+extern c fn writerInput(writer *void, path *const u8) i32 as files_writer_input
+extern c fn writerCopy(writer *void) i64 as files_writer_copy
+extern c fn writerText(writer *void, value *const u8, size i64) i32 as files_writer_text
+extern c fn writerFinish(writer *void) void as files_writer_finish
+extern c fn writerClose(writer *void) i32 as files_writer_close
+extern c fn writerFailed(writer *void) i32 as files_writer_failed
+extern c fn writerOutputs(writer *void) i32 as files_writer_outputs
+extern c fn writerError(writer *void) *const u8 as files_writer_error
+extern c fn nativeLength(value *const u8) usize as strlen
+
+fn archiveEnd() i32 { 1 }
+
+fn archiveWarn() i32 { -20 }
+
+/// Why an archive could not be read or written, as shown to a person.
+enum ArchiveError {
+    Failed(String)
+    Password(String)
+    Unsupported(String)
+    Cancelled(String)
+}
+
+fn archiveErrorText(error ArchiveError) String {
+    match error {
+        Failed(message): text.Copy(message)
+        Password(message): text.Copy(message)
+        Unsupported(message): text.Copy(message)
+        Cancelled(message): text.Copy(message)
+    }
+}
+
+enum ExtractChoice {
+    Replace
+    KeepBoth
+    Skip
+    Cancel
+}
+
+/// The answer to a file that already exists: what to do, and the name to use when both stay.
+struct ExtractAnswer {
+    Choice ExtractChoice
+    NewName String
+}
+
+struct ArchiveEntryInfo implements col.Cloner<ArchiveEntryInfo> {
+    Path String
+    Size i64
+    IsDir bool
+    IsLink bool
+    Mtime i64
+    Encrypted bool
+
+    fn Clone(self) ArchiveEntryInfo {
+        ArchiveEntryInfo {
+            Path = text.Copy(self.Path) Size = self.Size IsDir = self.IsDir IsLink = self.IsLink
+            Mtime = self.Mtime Encrypted = self.Encrypted
+        }
+    }
+}
+
+struct ArchiveListing {
+    Kind ArchiveKind
+    FormatName String
+    FilterName String
+    Entries col.Vec<ArchiveEntryInfo>
+    Files i32
+    Folders i32
+    Uncompressed i64
+    Compressed i64
+    Encrypted bool
+    Volumes i32
+
+    /// Lists the names at the root of the archive.
+    fn TopLevel(self) texts.List {
+        var names = texts.NewList()
+        var index = 0
+        while index < self.Entries.Len() {
+            const entry = col.At(self.Entries, index)
+            index += 1
+            const clean = sanitizeEntry(entry.Path) else { continue }
+            const first = texts.Split(clean, 47).At(0)
+            if !names.Contains(first) { names.Append($first) }
+        }
+        names
+    }
+}
+
+fn nativeText(value *const u8) String {
+    if pointerAddress(value) == 0 return ""
+    // SAFETY: libarchive returns NUL terminated strings that stay valid until its next call.
+    unsafe {
+        const copied = bytes.CopyFromRaw(value, u64.From(nativeLength(value))) else { return "" }
+        const decoded = copied.Text() else { return "" }
+        return text.Copy(decoded)
+    }
+}
+
+fn unsupportedEncryption(message String) bool {
+    const lower = texts.Lower(message)
+    if !text.Contains(lower, "encrypt") return false
+    text.Contains(lower, "not supported") || text.Contains(lower, "not currently supported") || text.Contains(lower, "unsupported")
+}
+
+fn archiveFailure(message String, fallback String) ArchiveError {
+    if unsupportedEncryption(message) {
+        return .Unsupported(tr("Password-protected 7z and RAR archives are not supported yet."))
+    }
+    .Failed(if message != "" { text.Copy(message) } else { text.Copy(fallback) })
+}
+
+fn cancelledError() ArchiveError { .Cancelled(tr("Cancelled")) }
+
+fn stopRequested(stop Option<concurrent.Cancellation>) bool {
+    match stop {
+        Some(token): token.IsRequested()
+        None: false
+    }
+}
+
+struct archiveReader {
+    handle *void
+
+    fn message(self) String {
+        // SAFETY: the reader is live until it drops.
+        unsafe { return nativeText(readerError(self.handle)) }
+    }
+
+    fn next(self) i32 {
+        // SAFETY: the reader is live and open.
+        unsafe { return readerNext(self.handle) }
+    }
+
+    fn skip(self) void {
+        // SAFETY: the reader is live and open.
+        unsafe { readerSkip(self.handle) }
+    }
+
+    fn position(self) i64 {
+        // SAFETY: the reader is live and open.
+        unsafe { return readerPosition(self.handle) }
+    }
+
+    fn path(self) String {
+        // SAFETY: the entry belongs to the last header the live reader returned.
+        unsafe { return nativeText(entryPath(self.handle)) }
+    }
+
+    fn symlink(self) String {
+        // SAFETY: the entry belongs to the last header the live reader returned.
+        unsafe { return nativeText(entrySymlink(self.handle)) }
+    }
+
+    fn hardlink(self) String {
+        // SAFETY: the entry belongs to the last header the live reader returned.
+        unsafe { return nativeText(entryHardlink(self.handle)) }
+    }
+
+    fn setPath(self, path String) void {
+        const name = texts.NewCText(path)
+        // SAFETY: the name is NUL terminated and libarchive copies it.
+        unsafe { entrySetPath(self.handle, name.Pointer()) }
+    }
+
+    fn setHardlink(self, path String) void {
+        const name = texts.NewCText(path)
+        // SAFETY: the name is NUL terminated and libarchive copies it.
+        unsafe { entrySetHardlink(self.handle, name.Pointer()) }
+    }
+
+    fn entry(self, path String) ArchiveEntryInfo {
+        var kind i32 = 0
+        var size i64 = 0
+        var mtime i64 = 0
+        var encrypted i32 = 0
+        // SAFETY: the entry belongs to the last header the live reader returned.
+        unsafe {
+            kind = entryKind(self.handle)
+            size = entrySize(self.handle)
+            mtime = entryMtime(self.handle)
+            encrypted = entryEncrypted(self.handle)
+        }
+        ArchiveEntryInfo {
+            Path = text.Copy(path) Size = size IsDir = kind == 1 IsLink = kind == 2 Mtime = mtime Encrypted = encrypted != 0
+        }
+    }
+
+    fn close(self) void {
+        // SAFETY: the reader is live and open.
+        unsafe { discard readerClose(self.handle) }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: the reader owns the handle and frees it once.
+        unsafe { readerFree(self.handle) }
+    }
+}
+
+/// Reads an archive from its first volume on; the passwords come from the word given, then from the question on this thread.
+fn openArchive(path String, kind ArchiveKind, password Option<String>, asks bool) Result<own archiveReader, ArchiveError> {
+    var handle = noHandle()
+    // SAFETY: the reader is owned by the value built here.
+    unsafe { handle = readerNew(if kind == .CompressedFile { 1 } else { 0 }) }
+    const reader = own archiveReader { handle = handle }
+    match password {
+        Some(word): {
+            const secret = texts.NewCText(word)
+            // SAFETY: the word is NUL terminated and libarchive copies it.
+            unsafe { readerPassphrase(handle, secret.Pointer()) }
+        }
+        None: {}
+    }
+    if asks { installQuestion(handle) }
+    const parts = volumePaths(path)
+    if parts.Len() == 0 return .Err(.Failed(tr("Archive not found.")))
+    var index = 0
+    while index < parts.Len() {
+        const part = texts.NewCText(parts.At(index))
+        var added i32 = 0
+        // SAFETY: the path is NUL terminated and copied by the reader.
+        unsafe { added = readerVolume(handle, part.Pointer()) }
+        if added == 0 {
+            return .Err(.Failed(gio.StrdupPrintf(tr("Couldn't open \"%s\"."), [gio.PrintfS(gio.PathBasename(parts.At(index)))])))
+        }
+        index += 1
+    }
+    var status i32 = 0
+    // SAFETY: the reader is live and holds its volumes.
+    unsafe { status = readerOpen(handle) }
+    if status != 0 return .Err(archiveFailure(reader.message(), tr("Couldn't open the archive.")))
+    .Ok($reader)
+}
+
+struct passwordQuestion {
+    provider Option<fn(bool) Option<String>>
+    known bool
+    requests i32
+    cancelled bool
+}
+
+@threadlocal
+var passwordAsked passwordQuestion = passwordQuestion { provider = .None known = false requests = 0 cancelled = false }
+
+fn installQuestion(handle *void) void {
+    const callback = cCallback<extern c fn(*void, *void) void>(fn(reader *void) void { answerQuestion(reader) }, userData = 2)
+    const native = $callback.IntoNative()
+    // SAFETY: the callback captures nothing and lives until the process ends.
+    unsafe { readerAsk(handle, pointerFromAddress<*void>(pointerAddress(native.Function)), native.Data) }
+}
+
+fn answerQuestion(reader *void) void {
+    var provider Option<fn(bool) Option<String>> = .None
+    var retry = false
+    passwordAsked.Edit(fn(&question passwordQuestion) void capture(&provider, &retry) {
+        if question.cancelled return
+        provider = replace question.provider with .None
+        retry = question.requests > 0 || question.known
+        question.requests += 1
+    })
+    const asking = provider else { return }
+    const answer = asking(retry)
+    var refused = false
+    match answer {
+        Some(word): {
+            const secret = texts.NewCText(word)
+            // SAFETY: the reader is the live one that asked, and it copies the word.
+            unsafe { readerAnswer(reader, secret.Pointer()) }
+        }
+        None: { refused = true }
+    }
+    var back Option<fn(bool) Option<String>> = .Some($asking)
+    passwordAsked.Edit(fn(&question passwordQuestion) void capture(&back, refused) {
+        question.provider = replace back with .None
+        if refused { question.cancelled = true }
+    })
+}
+
+fn questionCancelled() bool { passwordAsked.Edit(fn(&question passwordQuestion) bool { question.cancelled }) }
+
+fn archiveInputSize(path String) i64 {
+    var total i64 = 0
+    const parts = volumePaths(path)
+    var index = 0
+    while index < parts.Len() {
+        match gio.Stat(parts.At(index)) {
+            Ok(info): { total += signedSize(info.Size) }
+            Err(_): {}
+        }
+        index += 1
+    }
+    total
+}
+
+/// Lists what an archive holds.
+fn listArchive(path String, password Option<String>, stop Option<concurrent.Cancellation>) Result<ArchiveListing, ArchiveError> {
+    const kind = detectArchive(path)
+    const reader = openArchive(path, kind, password, false) else problem { return .Err(problem) }
+    var entries = col.NewVec<ArchiveEntryInfo>()
+    var files = 0
+    var folders = 0
+    var uncompressed i64 = 0
+    var encrypted = false
+    while true {
+        if stopRequested(stop) return .Err(cancelledError())
+        const status = reader.next()
+        if status == archiveEnd() break
+        if status < archiveWarn() return .Err(archiveFailure(reader.message(), tr("The archive is damaged.")))
+        const info = reader.entry(entryName(reader.path(), kind, path))
+        if info.Encrypted { encrypted = true }
+        if info.IsDir { folders += 1 } else { files += 1 }
+        uncompressed += info.Size
+        entries.Push($info)
+        reader.skip()
+    }
+    var format = ""
+    var filter = ""
+    // SAFETY: the reader is live and its strings are copied at once.
+    unsafe {
+        if readerEncrypted(reader.handle) != 0 { encrypted = true }
+        format = nativeText(readerFormat(reader.handle))
+        filter = nativeText(readerFilter(reader.handle))
+    }
+    reader.close()
+    .Ok(ArchiveListing {
+        Kind = kind FormatName = format FilterName = filter Entries = $entries Files = files Folders = folders
+        Uncompressed = uncompressed Compressed = archiveInputSize(path) Encrypted = encrypted Volumes = volumePaths(path).Len()
+    })
+}
+
+fn entryName(raw String, kind ArchiveKind, archive String) String {
+    if kind == .CompressedFile && (raw == "data" || raw == "") return archiveStem(gio.PathBasename(archive))
+    text.Copy(raw)
+}
+
+/// Extracts an archive into a folder, asking about the files that exist and about passwords.
+struct ArchiveExtractor {
+    ArchivePath String
+    DestDir String
+    Stop Option<concurrent.Cancellation>
+    Password Option<String>
+    ReadOnly bool
+    UseTrash bool
+    TotalBytes i64
+    DoneBytes i64
+    Files i32
+    Folders i32
+    Skipped i32
+    Rejected i32
+    ResultPath String
+    resolver Option<fn(ArchiveEntryInfo, String) ExtractAnswer>
+    provider Option<fn(bool) Option<String>>
+    progress Option<fn(i64, i64) void>
+    tops texts.List
+    created texts.List
+
+    /// Sets what decides about files that already exist; without it they are skipped.
+    fn SetResolver(&self, $resolver fn(ArchiveEntryInfo, String) ExtractAnswer) void { self.resolver = .Some(resolver) }
+
+    /// Sets what gives a password; it gets true when the last one was wrong, and nothing cancels.
+    fn SetPasswordProvider(&self, $provider fn(bool) Option<String>) void { self.provider = .Some(provider) }
+
+    /// Reports the bytes read and the size of the archive.
+    fn SetProgress(&self, $progress fn(i64, i64) void) void { self.progress = .Some(progress) }
+
+    fn TopLevelNames(self) texts.List { self.tops.Copy() }
+
+    fn tell(&self, done i64) void {
+        self.DoneBytes = done
+        tellProgress(self.progress, done, self.TotalBytes)
+    }
+
+    fn noteTop(&self, relative String) void {
+        const first = texts.Split(relative, 47).At(0)
+        if !self.tops.Contains(first) { self.tops.Append($first) }
+    }
+
+    fn noteMissing(&self, path String, stop String) void {
+        var missing = texts.NewList()
+        var current = text.Copy(path)
+        while current != "" && current != stop && !entryExists(current) {
+            missing.Append(text.Copy(current))
+            const parent = gio.PathDirname(current)
+            if parent == current break
+            current = parent
+        }
+        var index = missing.Len() - 1
+        while index >= 0 {
+            self.created.Append(missing.At(index))
+            index -= 1
+        }
+    }
+
+    fn removeCreated(&self) void {
+        var index = self.created.Len() - 1
+        while index >= 0 {
+            const folder = self.created.At(index)
+            if isRealDir(folder) { discard fs.RemoveEmptyDirectory(folder) }
+            index -= 1
+        }
+        self.created = texts.NewList()
+    }
+
+    fn clear(self, path String) void {
+        if self.UseTrash {
+            match gio.FileTrash(path) {
+                Ok: { return }
+                Err(_): {}
+            }
+        }
+        removeTree(path)
+    }
+
+    /// Extracts the archive; when it fails, the folders it made and left empty go away.
+    fn Run(&self) Result<void, ArchiveError> {
+        self.created = texts.NewList()
+        const provider = replace self.provider with .None
+        const asks = hasProvider(provider)
+        const known = hasText(self.Password)
+        var pending = provider
+        passwordAsked.Edit(fn(&question passwordQuestion) void capture(&pending, known) {
+            question.provider = replace pending with .None
+            question.known = known
+            question.requests = 0
+            question.cancelled = false
+        })
+        const outcome = self.extract(asks)
+        passwordAsked.Edit(fn(&question passwordQuestion) void { question.provider = .None })
+        match outcome {
+            Ok: .Ok
+            Err(problem): {
+                self.removeCreated()
+                .Err(problem)
+            }
+        }
+    }
+
+    fn damaged(self, message String) ArchiveError {
+        if questionCancelled() return cancelledError()
+        archiveFailure(message, tr("The archive is damaged."))
+    }
+
+    fn extract(&self, asks bool) Result<void, ArchiveError> {
+        const kind = detectArchive(self.ArchivePath)
+        self.TotalBytes = archiveInputSize(self.ArchivePath)
+        self.noteMissing(gio.CanonicalizeFilename(self.DestDir, .None), "")
+        discard gio.MkdirWithParents(self.DestDir, 493)
+        const real = fs.Canonicalize(self.DestDir)
+        const root = match real {
+            Ok(found): text.Copy(found)
+            Err(_): text.Copy(self.DestDir)
+        }
+        const reader = openArchive(self.ArchivePath, kind, self.Password, asks) else problem { return .Err(problem) }
+        const disk = newDiskWriter()
+        while true {
+            if stopRequested(self.Stop) return .Err(cancelledError())
+            const status = reader.next()
+            if status == archiveEnd() break
+            if status < archiveWarn() return .Err(self.damaged(reader.message()))
+            self.tell(reader.position())
+            const name = entryName(reader.path(), kind, self.ArchivePath)
+            self.extractEntry(reader, disk, root, name) else problem { return .Err(problem) }
+        }
+        reader.close()
+        const total = self.TotalBytes
+        self.tell(total)
+        self.ResultPath = text.Copy(self.DestDir)
+        if self.ReadOnly { setTreeWritable(self.DestDir, false) }
+        .Ok
+    }
+
+    fn reject(&self, reader archiveReader) Result<void, ArchiveError> {
+        self.Rejected += 1
+        reader.skip()
+        .Ok
+    }
+
+    fn extractEntry(&self, reader archiveReader, disk diskWriter, root String, name String) Result<void, ArchiveError> {
+        const clean = sanitizeEntry(name) else { return self.reject(reader) }
+        var relative = clean
+        const info = reader.entry(relative)
+        if info.IsLink && !linkStaysInside(relative, reader.symlink()) return self.reject(reader)
+        const hard = reader.hardlink()
+        if hard != "" {
+            const target = sanitizeEntry(hard) else { return self.reject(reader) }
+            reader.setHardlink(gio.BuildFilename(root, target))
+        }
+        var destination = gio.BuildFilename(root, relative)
+        if info.IsDir && isRealDir(destination) {
+            self.Folders += 1
+            self.noteTop(relative)
+            reader.skip()
+            return .Ok
+        }
+        if entryExists(destination) {
+            const answer = self.resolve(info, destination)
+            match answer.Choice {
+                Cancel: { return .Err(cancelledError()) }
+                Skip: {
+                    self.Skipped += 1
+                    reader.skip()
+                    return .Ok
+                }
+                KeepBoth: {
+                    const wanted = texts.Trim(answer.NewName)
+                    var candidate = text.Copy(destination)
+                    if wanted != "" && !text.Contains(answer.NewName, "/") {
+                        candidate = gio.BuildFilename(gio.PathDirname(destination), wanted)
+                    }
+                    destination = uniqueSibling(candidate)
+                    relative = texts.Slice(destination, text.ByteLen(root) + 1, text.ByteLen(destination))
+                }
+                Replace: self.clear(destination)
+            }
+        }
+        self.noteTop(relative)
+        self.noteMissing(if info.IsDir { text.Copy(destination) } else { gio.PathDirname(destination) }, root)
+        reader.setPath(destination)
+        if disk.header(reader) < archiveWarn() return self.reject(reader)
+        if !info.IsDir && !info.IsLink && hard == "" {
+            self.copyData(reader, disk, info, destination) else problem { return .Err(problem) }
+        }
+        disk.finish()
+        if info.IsDir { self.Folders += 1 } else { self.Files += 1 }
+        .Ok
+    }
+
+    fn resolve(self, info ArchiveEntryInfo, destination String) ExtractAnswer {
+        askResolver(self.resolver, info, destination)
+    }
+
+    fn copyData(&self, reader archiveReader, disk diskWriter, info ArchiveEntryInfo, destination String) Result<void, ArchiveError> {
+        while true {
+            if stopRequested(self.Stop) return .Err(cancelledError())
+            const got = disk.copy(reader)
+            if got == 0 return .Ok
+            if got == -1 {
+                if questionCancelled() return .Err(cancelledError())
+                const message = reader.message()
+                disk.finish()
+                discard gio.Unlink(destination)
+                return .Err(readFailure(message, info.Encrypted))
+            }
+            if got < 0 {
+                const message = disk.message()
+                return .Err(.Failed(if message != "" { message } else { tr("Couldn't write the extracted file.") }))
+            }
+            self.tell(reader.position())
+        }
+        .Ok
+    }
+}
+
+fn readFailure(message String, encrypted bool) ArchiveError {
+    if unsupportedEncryption(message) return archiveFailure(message, "")
+    const lower = texts.Lower(message)
+    if encrypted || text.Contains(lower, "passphrase") || text.Contains(lower, "encrypt") {
+        return .Password(if message != "" { text.Copy(message) } else { tr("Wrong password.") })
+    }
+    .Failed(if message != "" { text.Copy(message) } else { tr("The archive is damaged.") })
+}
+
+fn noHandle() *void {
+    // SAFETY: the null address is only compared or replaced, never read.
+    unsafe { return pointerFromAddress<*void>(0) }
+}
+
+fn tellProgress(progress Option<fn(i64, i64) void>, done i64, total i64) void {
+    match progress {
+        Some(report): report(done, total)
+        None: {}
+    }
+}
+
+fn askResolver(resolver Option<fn(ArchiveEntryInfo, String) ExtractAnswer>, info ArchiveEntryInfo, destination String) ExtractAnswer {
+    match resolver {
+        Some(ask): ask(info, destination)
+        None: ExtractAnswer { Choice = .Skip NewName = "" }
+    }
+}
+
+fn hasProvider(provider Option<fn(bool) Option<String>>) bool {
+    match provider {
+        Some(_): true
+        None: false
+    }
+}
+
+fn hasText(value Option<String>) bool {
+    match value {
+        Some(_): true
+        None: false
+    }
+}
+
+struct diskWriter {
+    handle *void
+
+    fn header(self, reader archiveReader) i32 {
+        // SAFETY: both handles are live and the reader has a current entry.
+        unsafe { return diskHeader(self.handle, reader.handle) }
+    }
+
+    fn copy(self, reader archiveReader) i64 {
+        // SAFETY: both handles are live and the header was written.
+        unsafe { return diskCopy(self.handle, reader.handle) }
+    }
+
+    fn finish(self) void {
+        // SAFETY: the writer is live.
+        unsafe { diskFinish(self.handle) }
+    }
+
+    fn message(self) String {
+        // SAFETY: the writer is live.
+        unsafe { return nativeText(diskError(self.handle)) }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: the writer owns the handle and frees it once.
+        unsafe { diskFree(self.handle) }
+    }
+}
+
+fn newDiskWriter() own diskWriter {
+    var handle = noHandle()
+    // SAFETY: the value built here owns the handle.
+    unsafe { handle = diskNew() }
+    own diskWriter { handle = handle }
+}
+
+fn newArchiveExtractor(archive String, destination String) ArchiveExtractor {
+    ArchiveExtractor {
+        ArchivePath = text.Copy(archive) DestDir = text.Copy(destination) Stop = .None Password = .None ReadOnly = false UseTrash = true
+        TotalBytes = 0 DoneBytes = 0 Files = 0 Folders = 0 Skipped = 0 Rejected = 0 ResultPath = ""
+        resolver = .None provider = .None progress = .None tops = texts.NewList() created = texts.NewList()
+    }
+}
+
+/// Returns a free folder beside an archive, named after it.
+fn extractHereFolder(archive String) String {
+    const stem = archiveStem(gio.PathBasename(archive))
+    uniqueSibling(gio.BuildFilename(gio.PathDirname(archive), if stem == "" { tr("Archive") } else { stem }))
+}
+
+/// Moves the only child of a folder in place of the folder and returns where the content is.
+fn flattenSingleChild(wrapper String) String {
+    const names = folderNames(wrapper) else { return text.Copy(wrapper) }
+    if names.Len() != 1 return text.Copy(wrapper)
+    const target = gio.BuildFilename(gio.PathDirname(wrapper), names.At(0))
+    if target != wrapper && entryExists(target) return text.Copy(wrapper)
+    const holder = uniqueSibling(wrapper + ".extracting")
+    if gio.Rename(wrapper, holder) != 0 return text.Copy(wrapper)
+    if gio.Rename(gio.BuildFilename(holder, names.At(0)), target) != 0 {
+        discard gio.Rename(holder, wrapper)
+        return text.Copy(wrapper)
+    }
+    discard fs.RemoveEmptyDirectory(holder)
+    target
+}
+
+struct archiveWriter {
+    handle *void
+
+    fn message(self, fallback String) String {
+        var found = ""
+        // SAFETY: the writer is live.
+        unsafe { found = nativeText(writerError(self.handle)) }
+        if found != "" { found } else { text.Copy(fallback) }
+    }
+
+    fn format(self, name String) i32 {
+        const value = texts.NewCText(name)
+        // SAFETY: the writer is live and the name NUL terminated.
+        unsafe { return writerFormat(self.handle, value.Pointer()) }
+    }
+
+    fn filter(self, name String) i32 {
+        const value = texts.NewCText(name)
+        // SAFETY: the writer is live and the name NUL terminated.
+        unsafe { return writerFilter(self.handle, value.Pointer()) }
+    }
+
+    fn options(self, options String) i32 {
+        const value = texts.NewCText(options)
+        // SAFETY: the writer is live and the options NUL terminated.
+        unsafe { return writerOptions(self.handle, value.Pointer()) }
+    }
+
+    fn passphrase(self, word String) void {
+        const value = texts.NewCText(word)
+        // SAFETY: the writer is live and copies the word.
+        unsafe { writerPassphrase(self.handle, value.Pointer()) }
+    }
+
+    fn open(self, path String, volume i64) i32 {
+        const value = texts.NewCText(path)
+        // SAFETY: the writer is live and copies the path.
+        unsafe { return writerOpen(self.handle, value.Pointer(), volume) }
+    }
+
+    fn entry(self, path String, kind i32, target String, size i64, mtime i64, perm u32) i32 {
+        const name = texts.NewCText(path)
+        const link = texts.NewCText(target)
+        // SAFETY: the writer is live and open, and copies both names.
+        unsafe { return writerEntry(self.handle, name.Pointer(), kind, link.Pointer(), size, mtime, perm) }
+    }
+
+    fn input(self, path String) bool {
+        const value = texts.NewCText(path)
+        // SAFETY: the writer is live and the path NUL terminated.
+        unsafe { return writerInput(self.handle, value.Pointer()) != 0 }
+    }
+
+    fn copy(self) i64 {
+        // SAFETY: the writer is live and has an open input.
+        unsafe { return writerCopy(self.handle) }
+    }
+
+    fn writeText(self, value String) bool {
+        const content = texts.NewCText(value)
+        const size = i64.From(text.ByteLen(value)) else { return false }
+        // SAFETY: the content holds size bytes.
+        unsafe { return writerText(self.handle, content.Pointer(), size) != 0 }
+    }
+
+    fn finish(self) void {
+        // SAFETY: the writer is live.
+        unsafe { writerFinish(self.handle) }
+    }
+
+    fn close(self) bool {
+        // SAFETY: the writer is live and open.
+        unsafe { return writerClose(self.handle) == 0 && writerFailed(self.handle) == 0 }
+    }
+
+    fn outputs(self) i32 {
+        // SAFETY: the writer is live.
+        unsafe { return writerOutputs(self.handle) }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: the writer owns the handle and frees it once.
+        unsafe { writerFree(self.handle) }
+    }
+}
+
+fn newArchiveWriter() own archiveWriter {
+    var handle = noHandle()
+    // SAFETY: the value built here owns the handle.
+    unsafe { handle = writerNew() }
+    own archiveWriter { handle = handle }
+}
+
+/// Tells whether this libarchive can protect a kind with a password.
+fn supportsEncryption(kind ArchiveKind) bool {
+    if kind != .Zip return false
+    const writer = newArchiveWriter()
+    writer.format("zip") == 0 && writer.options("zip:encryption=aes256") == 0
+}
+
+/// Tells whether this libarchive can write a kind.
+fn supportsWriting(kind ArchiveKind) bool {
+    const format = kind.WriterFormat()
+    if format == "" return false
+    const writer = newArchiveWriter()
+    if writer.format(format) != 0 return false
+    const filter = kind.WriterFilter()
+    filter == "" || writer.filter(filter) == 0
+}
+
+fn walkSize(path String) i64 {
+    const info = gio.Lstat(path) else { return 0 }
+    if modeIsLink(info.Mode) return 0
+    if !modeIsDir(info.Mode) return signedSize(info.Size)
+    var total i64 = 0
+    const names = folderNames(path) else { return 0 }
+    var index = 0
+    while index < names.Len() {
+        total += walkSize(gio.BuildFilename(path, names.At(index)))
+        index += 1
+    }
+    total
+}
+
+/// Creates an archive from files and folders, whole or in volumes.
+struct ArchiveCreator {
+    Sources texts.List
+    OutputPath String
+    Kind ArchiveKind
+    Level CompressionLevel
+    Password String
+    VolumeSize i64
+    Stop Option<concurrent.Cancellation>
+    TotalBytes i64
+    DoneBytes i64
+    Entries i32
+    Outputs texts.List
+    progress Option<fn(i64, i64) void>
+
+    /// Reports the bytes written and the bytes to write.
+    fn SetProgress(&self, $progress fn(i64, i64) void) void { self.progress = .Some(progress) }
+
+    fn tell(&self, done i64) void {
+        self.DoneBytes = done
+        tellProgress(self.progress, done, self.TotalBytes)
+    }
+
+    fn prepare(&self, writer archiveWriter) Result<void, ArchiveError> {
+        const format = self.Kind.WriterFormat()
+        if format == "" return .Err(.Unsupported(tr("Creating this format is unsupported.")))
+        var index = 0
+        while index < self.Sources.Len() {
+            const size = walkSize(self.Sources.At(index))
+            self.TotalBytes += size
+            index += 1
+        }
+        if writer.format(format) != 0 return .Err(.Unsupported(writer.message(format)))
+        const filter = self.Kind.WriterFilter()
+        if filter != "" && writer.filter(filter) < archiveWarn() return .Err(.Unsupported(writer.message(filter)))
+        const encrypt = self.Password != ""
+        if encrypt && !supportsEncryption(self.Kind) return .Err(.Unsupported(tr("This format does not support passwords.")))
+        const options = archiveOptions(self.Kind, self.Level, encrypt)
+        if options != "" && writer.options(options) < archiveWarn() return .Err(.Unsupported(writer.message(options)))
+        if encrypt { writer.passphrase(self.Password) }
+        .Ok
+    }
+
+    fn collectOutputs(&self, writer archiveWriter) void {
+        self.Outputs = texts.NewList()
+        if self.VolumeSize <= 0 {
+            self.Outputs.Append(text.Copy(self.OutputPath))
+            return
+        }
+        var number = 1
+        const last = writer.outputs()
+        while number <= last {
+            self.Outputs.Append(self.OutputPath + "." + padNumber(number))
+            number += 1
+        }
+    }
+
+    fn cleanup(&self, writer archiveWriter) void {
+        self.collectOutputs(writer)
+        var index = 0
+        while index < self.Outputs.Len() {
+            discard gio.Unlink(self.Outputs.At(index))
+            index += 1
+        }
+    }
+
+    /// Writes the archive; when it fails, nothing of it stays.
+    fn Run(&self) Result<void, ArchiveError> {
+        const writer = newArchiveWriter()
+        self.prepare(writer) else problem { return .Err(problem) }
+        if writer.open(self.OutputPath, self.VolumeSize) != 0 {
+            const message = writer.message(tr("Couldn't create the archive."))
+            self.cleanup(writer)
+            return .Err(.Failed(message))
+        }
+        const written = self.writeSources(writer)
+        match written {
+            Ok: {}
+            Err(problem): {
+                discard writer.close()
+                self.cleanup(writer)
+                return .Err(problem)
+            }
+        }
+        self.collectOutputs(writer)
+        if self.VolumeSize > 0 && self.Outputs.Len() == 1 {
+            if gio.Rename(self.Outputs.At(0), self.OutputPath) == 0 { self.Outputs.Set(0, text.Copy(self.OutputPath)) }
+        }
+        const total = self.TotalBytes
+        self.tell(total)
+        .Ok
+    }
+
+    fn writeSources(&self, writer archiveWriter) Result<void, ArchiveError> {
+        var index = 0
+        while index < self.Sources.Len() {
+            const source = self.Sources.At(index)
+            self.addPath(writer, source, gio.PathDirname(source)) else problem { return .Err(problem) }
+            index += 1
+        }
+        if !writer.close() return .Err(.Failed(writer.message(tr("Couldn't finish the archive."))))
+        .Ok
+    }
+
+    fn addPath(&self, writer archiveWriter, path String, base String) Result<void, ArchiveError> {
+        if stopRequested(self.Stop) return .Err(cancelledError())
+        const info = gio.Lstat(path) else { return .Ok }
+        var relative = texts.Replace(texts.Slice(path, text.ByteLen(base), text.ByteLen(path)), "//", "/")
+        while text.StartsWith(relative, "/") { relative = texts.Slice(relative, 1, text.ByteLen(relative)) }
+        const perm = info.Mode & 4095
+        if modeIsLink(info.Mode) {
+            const target = gio.FileReadLink(path) else { return .Ok }
+            if writer.entry(relative, 2, target, 0, info.Mtime, perm) < archiveWarn() return .Err(.Failed(writer.message(relative)))
+            self.Entries += 1
+            return .Ok
+        }
+        if modeIsDir(info.Mode) {
+            if writer.entry(relative + "/", 1, "", 0, info.Mtime, perm) < archiveWarn() {
+                return .Err(.Failed(writer.message(relative)))
+            }
+            self.Entries += 1
+            const found = folderNames(path) else { return .Err(.Failed(gio.StrdupPrintf(tr("Couldn't read \"%s\"."), [gio.PrintfS(relative)]))) }
+            const names = found.Sorted()
+            var index = 0
+            while index < names.Len() {
+                self.addPath(writer, gio.BuildFilename(path, names.At(index)), base) else problem { return .Err(problem) }
+                index += 1
+            }
+            return .Ok
+        }
+        if !modeIsRegular(info.Mode) return .Ok
+        if writer.entry(relative, 0, "", signedSize(info.Size), info.Mtime, perm) < archiveWarn() {
+            return .Err(.Failed(writer.message(relative)))
+        }
+        if !writer.input(path) return .Err(.Failed(gio.StrdupPrintf(tr("Couldn't read \"%s\"."), [gio.PrintfS(relative)])))
+        while true {
+            if stopRequested(self.Stop) return .Err(cancelledError())
+            const got = writer.copy()
+            if got == 0 break
+            if got < 0 return .Err(.Failed(writer.message(relative)))
+            const done = self.DoneBytes + got
+            self.tell(done)
+        }
+        writer.finish()
+        self.Entries += 1
+        .Ok
+    }
+}
+
+fn newArchiveCreator($sources texts.List, output String) ArchiveCreator {
+    ArchiveCreator {
+        Sources = sources OutputPath = text.Copy(output) Kind = .Zip Level = .Normal Password = "" VolumeSize = 0 Stop = .None
+        TotalBytes = 0 DoneBytes = 0 Entries = 0 Outputs = texts.NewList() progress = .None
+    }
+}

@@ -1,0 +1,208 @@
+package main
+
+import sit.gio as gio
+import std.format
+import std.fs
+import std.text
+import texts
+
+/// Lists the names in a folder, or nothing when it cannot be read.
+fn folderNames(path String) Option<texts.List> {
+    const opened = fs.OpenDir(path) else { return .None }
+    var directory = opened
+    var names = texts.NewList()
+    while true {
+        const entry = directory.Next() else { break }
+        const name = entry else { break }
+        if name == "." || name == ".." continue
+        names.Append($name)
+    }
+    discard directory.Close()
+    .Some($names)
+}
+
+fn modeIsDir(mode u32) bool { (mode & 61440) == 16384 }
+
+fn modeIsLink(mode u32) bool { (mode & 61440) == 40960 }
+
+fn modeIsRegular(mode u32) bool { (mode & 61440) == 32768 }
+
+/// Tells whether a name exists, a dangling link included.
+fn entryExists(path String) bool {
+    match gio.Lstat(path) {
+        Ok(info): {
+            discard info
+            true
+        }
+        Err(_): false
+    }
+}
+
+fn isRealDir(path String) bool {
+    match gio.Lstat(path) {
+        Ok(info): modeIsDir(info.Mode)
+        Err(_): false
+    }
+}
+
+/// Cleans the path of an archive entry, or returns nothing when it would leave the folder.
+fn sanitizeEntry(path String) Option<String> {
+    if path == "" return .None
+    if text.StartsWith(path, "/") || text.StartsWith(path, "\\") return .None
+    if text.ByteLen(path) >= 3 && texts.ByteAt(path, 1) == 58 {
+        const after = texts.ByteAt(path, 2)
+        if after == 47 || after == 92 return .None
+    }
+    const parts = texts.Split(texts.Replace(path, "\\", "/"), 47)
+    var kept = texts.NewList()
+    var index = 0
+    while index < parts.Len() {
+        const part = parts.At(index)
+        index += 1
+        if part == "" || part == "." continue
+        if part == ".." return .None
+        kept.Append($part)
+    }
+    if kept.Len() == 0 return .None
+    .Some(texts.Join(kept, "/"))
+}
+
+/// Tells whether the target of a link in an archive stays inside the folder it is extracted to.
+fn linkStaysInside(entry String, target String) bool {
+    if target == "" || text.StartsWith(target, "/") || text.StartsWith(target, "\\") return false
+    var depth = 0
+    const above = texts.Split(entry, 47)
+    var index = 0
+    while index < above.Len() - 1 {
+        if above.At(index) != "" { depth += 1 }
+        index += 1
+    }
+    const parts = texts.Split(texts.Replace(target, "\\", "/"), 47)
+    index = 0
+    while index < parts.Len() {
+        const part = parts.At(index)
+        index += 1
+        if part == "" || part == "." continue
+        if part == ".." {
+            if depth == 0 return false
+            depth -= 1
+        } else {
+            depth += 1
+        }
+    }
+    true
+}
+
+fn endsWith(value String, suffix String) bool {
+    const size = text.ByteLen(value)
+    const tail = text.ByteLen(suffix)
+    if size < tail return false
+    texts.Slice(value, size - tail, size) == suffix
+}
+
+/// Finds the last place of a byte, or -1.
+fn lastByte(value String, code u64) i64 {
+    var index = text.ByteLen(value)
+    while index > 0 {
+        index -= 1
+        if texts.ByteAt(value, index) == code {
+            const found = i64.From(index) else { return -1 }
+            return found
+        }
+    }
+    -1
+}
+
+/// Finds where the extension of a name starts, the double ones of packed tar files included.
+fn stemCut(name String) u64 {
+    const size = text.ByteLen(name)
+    const lower = texts.Lower(name)
+    const doubles = texts.Split(".tar.gz .tar.xz .tar.bz2 .tar.zst", 32)
+    var index = 0
+    while index < doubles.Len() {
+        const tail = doubles.At(index)
+        if endsWith(lower, tail) && size > text.ByteLen(tail) return size - text.ByteLen(tail)
+        index += 1
+    }
+    const dot = lastByte(name, 46)
+    if dot <= 0 return size
+    const at = u64.From(dot) else { return size }
+    if size - at <= 6 { at } else { size }
+}
+
+/// Returns a path beside another one that nothing uses, numbered when needed.
+fn uniqueSibling(path String) String {
+    if !entryExists(path) return text.Copy(path)
+    const folder = gio.PathDirname(path)
+    const name = gio.PathBasename(path)
+    const size = text.ByteLen(name)
+    const cut = stemCut(name)
+    const stem = texts.Slice(name, 0, cut)
+    const extension = texts.Slice(name, cut, size)
+    var number = 2
+    while number < 100000 {
+        const candidate = gio.BuildFilename(folder, stem + " (" + format.I32(number) + ")" + extension)
+        if !entryExists(candidate) return candidate
+        number += 1
+    }
+    text.Copy(path)
+}
+
+fn changeMode(path String, mode u32) void {
+    const wanted = i32.From(mode) else { return }
+    discard gio.Chmod(path, wanted)
+}
+
+/// Makes a tree writable or read only, links aside.
+fn setTreeWritable(path String, writable bool) void {
+    const info = gio.Lstat(path) else { return }
+    if modeIsLink(info.Mode) return
+    if modeIsDir(info.Mode) {
+        if writable { changeMode(path, 493) }
+        match folderNames(path) {
+            Some(names): {
+                var index = 0
+                while index < names.Len() {
+                    setTreeWritable(gio.BuildFilename(path, names.At(index)), writable)
+                    index += 1
+                }
+            }
+            None: {}
+        }
+        if !writable { changeMode(path, 365) }
+        return
+    }
+    changeMode(path, if writable { (info.Mode & 4095) | 128 } else { info.Mode & 3949 })
+}
+
+/// Removes a file or a whole folder.
+fn removeTree(path String) void {
+    const info = gio.Lstat(path) else { return }
+    if !modeIsDir(info.Mode) {
+        discard gio.Unlink(path)
+        return
+    }
+    changeMode(path, 493)
+    match folderNames(path) {
+        Some(names): {
+            var index = 0
+            while index < names.Len() {
+                removeTree(gio.BuildFilename(path, names.At(index)))
+                index += 1
+            }
+        }
+        None: {}
+    }
+    discard fs.RemoveEmptyDirectory(path)
+}
+
+fn signedSize(size u64) i64 {
+    const value = i64.From(size) else { return 0 }
+    value
+}
+
+/// A file size for the calls that take it without a sign.
+fn unsignedSize(size i64) u64 {
+    const value = u64.From(size) else { return 0 }
+    value
+}

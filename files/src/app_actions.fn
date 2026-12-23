@@ -1,0 +1,410 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.io
+import std.text
+import texts
+
+/// The commands of the menus whose state follows the selection.
+struct menuCommands {
+    open sit.SimpleAction
+    rename sit.SimpleAction
+    trash sit.SimpleAction
+    emptyTrash sit.SimpleAction
+    cut sit.SimpleAction
+    copy sit.SimpleAction
+    paste sit.SimpleAction
+    back sit.SimpleAction
+    forward sit.SimpleAction
+    up sit.SimpleAction
+    share sit.SimpleAction
+    copyLink sit.SimpleAction
+}
+
+@threadlocal
+var commands Option<menuCommands> = .None
+
+/// Turns the commands on and off for what is selected and where.
+fn updateMenuActions() void {
+    const held = commands.With(fn(found Option<menuCommands>) Option<menuCommands> { found })
+    const menu = held else { return }
+    const folder = currentFolder()
+    const trash = inTrash()
+    const selected = selectedItems()
+    const usable = selected.Len() > 0 && !trash
+    menu.open.SetEnabled(usable)
+    menu.rename.SetEnabled(usable)
+    menu.trash.SetEnabled(usable)
+    menu.cut.SetEnabled(usable)
+    menu.copy.SetEnabled(usable)
+    menu.share.SetEnabled(usable)
+    menu.copyLink.SetEnabled(usable && !hasFolder(selected))
+    menu.paste.SetEnabled(clipboardFiles().Len() > 0 && folder != "" && !trash)
+    menu.emptyTrash.SetEnabled(trash)
+    menu.back.SetEnabled(canGoBack())
+    menu.forward.SetEnabled(canGoForward())
+    menu.up.SetEnabled(folder != "" && locationParent(folder) != "")
+    const ui = shownUi() else { return }
+    ui.ShareButton.SetVisible(usable)
+}
+
+fn openNewWindow() void {
+    const path = currentPath()
+    const line = if path != "" { "singularity-files " + gio.ShellQuote(path) } else { "singularity-files" }
+    gio.SpawnCommandLineAsync(line) else problem { sit.Warning("singularity-files", "new window: " + problem.Message) }
+}
+
+fn openSelected() void {
+    const items = selectedItems()
+    var index = 0
+    while index < items.Len() {
+        const item = col.At(items, index)
+        if item.IsFolder {
+            navigateUser(item.Location)
+            return
+        }
+        launchFile(item.Location)
+        index += 1
+    }
+}
+
+fn renameSelected() bool {
+    const items = selectedItems()
+    if items.IsEmpty() return false
+    startInlineRename(col.At(items, 0))
+    true
+}
+
+fn trashSelected() void {
+    const files = selectedLocations()
+    if files.Len() == 0 return
+    if cloudCovers(files) {
+        confirmCloudDelete(files, fn() void { refreshFolder() })
+        return
+    }
+    trashFiles(files)
+}
+
+fn trashFiles(files texts.List) void {
+    discard startTrash(files, fn(ended FileOp) void {
+        discard ended.Id
+        refreshFolder()
+    })
+}
+
+/// Deletes for good everything in the trash.
+fn emptyTrash() void {
+    discard sinty.RunWithResult<String>(fn() String { emptyTrashFolders() }, fn(problem String) void {
+        if problem != "" { sit.Warning("singularity-files", "Empty trash failed: " + problem) }
+        navigateTo("trash://")
+    })
+}
+
+fn emptyTrashFolders() String {
+    const folders = trashFolders()
+    const stop = concurrent.NewCancellationSource().Token()
+    var index = 0
+    while index < folders.Len() {
+        const folder = folders.At(index)
+        index += 1
+        const names = folderNames(gio.BuildFilename(folder, "files")) else { continue }
+        var at = 0
+        while at < names.Len() {
+            const path = gio.BuildFilename(gio.BuildFilename(folder, "files"), names.At(at))
+            at += 1
+            const problem = dropTrashed(path, stop)
+            if problem != "" return problem
+        }
+    }
+    ""
+}
+
+/// Deletes a file of the trash and the record of where it came from.
+fn dropTrashed(path String, stop concurrent.Cancellation) String {
+    match deleteTree(path, stop) {
+        Ok(_): {}
+        Err(problem): { return text.Copy(problem.Message) }
+    }
+    const folder = gio.PathDirname(gio.PathDirname(path))
+    discard gio.Unlink(gio.BuildFilename(gio.BuildFilename(folder, "info"), gio.PathBasename(path) + ".trashinfo"))
+    ""
+}
+
+fn copySelected(cut bool) void {
+    const files = selectedLocations()
+    if files.Len() == 0 return
+    const wasCut = clipboardIsCut()
+    keepClipboard(files, cut)
+    updateMenuActions()
+    if cut || wasCut { refreshFolder() }
+}
+
+/// The files a menu entry puts on the clipboard: the selection when it holds the file.
+fn clipboardForMenu(item FileItem, cut bool) void {
+    keepClipboard(menuTargetFiles(item), cut)
+    updateMenuActions()
+}
+
+fn pasteFiles() void {
+    const files = clipboardFiles()
+    const folder = currentPath()
+    if files.Len() == 0 || folder == "" return
+    const cut = clipboardIsCut()
+    discard startTransfer(files, folder, cut, fn(ended FileOp) void {
+        discard ended.Id
+        refreshFolder()
+    })
+    if cut {
+        keepClipboard(texts.NewList(), false)
+        updateMenuActions()
+    }
+    refreshFolder()
+}
+
+/// Gives a clipboard command to the text field in focus; false when there is none.
+fn editableCommand(name String) bool {
+    const window = nativeWindow() else { return false }
+    const focus = window.GetFocus() else { return false }
+    const field = focus.AsEditable() else { return false }
+    if name == "select-all" {
+        field.SelectRegion(0, -1)
+        return true
+    }
+    discard focus.ActivateActionVariant(name, .None)
+    true
+}
+
+fn selectAllFiles() void {
+    if editableCommand("select-all") return
+    const ui = shownUi() else { return }
+    discard ui.Selection.SelectAll()
+}
+
+fn openSearch() void {
+    const ui = shownUi() else { return }
+    if pickerActive() return
+    if !searchOpen(ui) {
+        setCurrentSearch("")
+        ui.SearchEntry.SetText("")
+        ui.PathStack.SetVisibleChildName("search")
+    }
+    discard ui.SearchEntry.GrabFocus()
+}
+
+fn openLocationEntry() void {
+    const ui = shownUi() else { return }
+    if ui.PathStack.GetVisibleChildName() == "entry" return
+    if currentFolder() != "" { ui.PathEntry.SetText(currentPath()) }
+    ui.PathStack.SetVisibleChildName("entry")
+    discard ui.PathEntry.GrabFocus()
+    ui.PathEntry.SetPosition(-1)
+}
+
+fn toggleHidden() void {
+    const settings = prefs()
+    discard settings.SetBoolean("show-hidden", !settings.GetBoolean("show-hidden"))
+}
+
+fn cycleView() void {
+    const mode = viewMode()
+    const next = if mode == "list" {
+        "grid"
+    } else {
+        if mode == "grid" { "column" } else { "list" }
+    }
+    discard prefs().SetString("view-mode", next)
+}
+
+fn zoomBy(change i32) void {
+    const settings = prefs()
+    var size = settings.GetInt("icon-size") + change
+    if size < 24 { size = 24 }
+    if size > 128 { size = 128 }
+    discard settings.SetInt("icon-size", size)
+}
+
+fn zoomIn() void { zoomBy(8) }
+
+fn zoomOut() void { zoomBy(-8) }
+
+fn zoomReset() void { discard prefs().SetInt("icon-size", 48) }
+
+/// Gives the pictures of the grid their new size at once.
+fn applyIconSize() void {
+    const ui = shownUi() else { return }
+    var cell = ui.Grid.GetFirstChild()
+    while true {
+        const current = cell else { return }
+        match current.GetFirstChild() {
+            Some(box): {
+                match gridCellOf(box) {
+                    Some(parts): parts.image.SetPixelSize(gridIconSize())
+                    None: {}
+                }
+            }
+            None: {}
+        }
+        cell = current.GetNextSibling()
+    }
+}
+
+fn launchFile(location String) void {
+    const window = nativeWindow()
+    sinty.OpenFile(locationUri(location), window)
+}
+
+fn openFileWith(location String) void {
+    const uri = locationUri(location)
+    discard sit.AddIdle(200, fn() bool capture($uri) {
+        sinty.OpenFileWith(uri, nativeWindow())
+        false
+    })
+}
+
+fn isRunnable(item FileItem) bool {
+    const path = item.Path()
+    if path == "" return false
+    gio.FileTest(path, gio.FileTestIsExecutable()) && item.ContentType != "" && gio.ContentTypeCanBeExecutable(item.ContentType)
+}
+
+fn runProgram(item FileItem) void {
+    const path = item.Path()
+    if path == "" return
+    spawnIn(gio.PathDirname(path), gio.ShellQuote(path), "Run as program failed: ")
+}
+
+fn launchTerminal() void {
+    const folder = currentPath()
+    if currentFolder() == "" return
+    const line = if folder != "" { "singularity-leafs " + gio.ShellQuote(folder) } else { "singularity-leafs" }
+    spawnIn("", line, "Failed to launch terminal: ")
+}
+
+fn spawnIn(folder String, line String, warning String) void {
+    match gio.SpawnCommandLineIn(folder, line) {
+        Ok(_): {}
+        Err(problem): sit.Warning("singularity-files", warning + problem.Message)
+    }
+}
+
+/// Shows the preview of a file and its neighbours in the folder.
+fn triggerPreview(location String) void {
+    const ui = shownUi() else { return }
+    const items = storeItems(ui.Store)
+    var position = -1
+    items.Each(fn(index i32, item FileItem) void capture(&position, location) {
+        if position < 0 && item.Location == location { position = index }
+    })
+    var uris = texts.NewList()
+    var at = 0
+    if position < 0 {
+        uris.Append(locationUri(location))
+    } else {
+        var index = if position > 500 { position - 500 } else { 0 }
+        at = position - index
+        while index < items.Len() && index <= position + 500 {
+            uris.Append(col.At(items, index).Uri())
+            index += 1
+        }
+    }
+    const bus = sinty.SessionBus() else { return }
+    const only = locationUri(location)
+    bus.CallWith(
+        "dev.sinty.desktop", "/dev/sinty/shell/Preview", "dev.sinty.shell.Preview", "ShowPreviews",
+        sinty.VariantTuple3(sinty.VariantStrings(uris), sinty.VariantInt32(at), sinty.VariantText("dev.sinty.files")), 0, 25000,
+        fn(reply Option<sinty.Variant>, problem String) void capture($only) {
+            if reply.IsSome() return
+            if text.Contains(problem, "UnknownMethod") {
+                showOnePreview(only)
+                return
+            }
+            sit.Warning("singularity-files", "Failed to trigger preview: " + problem)
+        }
+    )
+}
+
+fn showOnePreview(uri String) void {
+    const bus = sinty.SessionBus() else { return }
+    bus.CallWith(
+        "dev.sinty.desktop", "/dev/sinty/shell/Preview", "dev.sinty.shell.Preview", "ShowPreview",
+        sinty.VariantTuple1(sinty.VariantText(uri)), 0, 25000, fn(reply Option<sinty.Variant>, problem String) void {
+            if !reply.IsSome() { sit.Warning("singularity-files", "Failed to trigger preview: " + problem) }
+        }
+    )
+}
+
+fn onItemActivated(position u32) void {
+    const ui = shownUi() else { return }
+    const item = itemAt(ui.Store, position) else { return }
+    if item.Location == "x-singularity://connect-to-server" {
+        showConnectToServer(ui.Host.Application.Native, nativeWindow(), fn(address String) void { navigateUser(address) })
+        return
+    }
+    if item.IsFolder {
+        navigateUser(item.Location)
+        if isSaveMode() { discard ui.NameEntry.GrabFocus() }
+        return
+    }
+    if pickerActive() {
+        if !isSaveMode() {
+            submitPicker()
+            return
+        }
+        ui.NameEntry.SetText(item.Name)
+        discard ui.NameEntry.GrabFocus()
+        return
+    }
+    if isArchiveItem(item) {
+        openArchiveAsFolder(item)
+        return
+    }
+    launchFile(item.Location)
+}
+
+/// The addresses a file chooser answers with, one on each line.
+fn pickedUris(ui FilesUi) String {
+    const folder = currentFolder()
+    const name = texts.Trim(ui.NameEntry.GetText())
+    const directory = isDirectoryMode()
+    if isSaveMode() && name != "" {
+        if folder == "" return ""
+        return locationUri(if text.EndsWith(folder, "/") { folder + name } else { folder + "/" + name })
+    }
+    const selected = selectedItems()
+    if selected.Len() > 0 {
+        var lines = ""
+        var index = 0
+        while index < selected.Len() {
+            const item = col.At(selected, index)
+            index += 1
+            if item.IsFolder != directory continue
+            lines = if lines == "" { item.Uri() } else { lines + "\n" + item.Uri() }
+            if !isMultipleMode() break
+        }
+        return lines
+    }
+    const picked = pickedColumnItem() else { return "" }
+    if picked.IsFolder == directory { picked.Uri() } else { "" }
+}
+
+fn submitPicker() void {
+    const ui = shownUi() else { return }
+    var answer = pickedUris(ui)
+    const folder = currentFolder()
+    if answer == "" && isDirectoryMode() && folder != "" { answer = locationUri(folder) }
+    if isPortal() {
+        const file = gio.Getenv("SINGULARITY_PORTAL_RESULT_FILE")
+        if file != "" && answer != "" && !sinty.WriteTextFile(file, answer + "\n") {
+            sit.Warning("singularity-files", "Failed to write portal result: " + file)
+        }
+        ui.Window.Window.Close()
+        ui.Host.Quit()
+        return
+    }
+    if answer != "" { discard io.WriteStdoutText(answer + "\n") }
+    ui.Window.Window.Close()
+}

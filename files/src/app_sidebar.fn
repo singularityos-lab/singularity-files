@@ -1,0 +1,753 @@
+package main
+
+import reals
+import sinty
+import sinty.collections as col
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+struct sidebarState {
+    places col.Map<sit.WidgetRef>
+    bookmarkKeys texts.List
+    disks Option<sit.Button>
+    trash Option<sinty.SidebarRow>
+    nearbyWatched bool
+    bookmarkMonitor Option<gio.FileMonitor>
+    trashMonitor Option<gio.FileMonitor>
+}
+
+@threadlocal
+var sidebar sidebarState = sidebarState {
+    places = col.NewMap<sit.WidgetRef>() bookmarkKeys = texts.NewList() disks = .None trash = .None nearbyWatched = false
+    bookmarkMonitor = .None trashMonitor = .None
+}
+
+fn keepPlace(key String, widget sit.WidgetRef) void {
+    sidebar.Edit(fn(&s sidebarState) void capture(key, widget) { s.places.Set(key, widget) })
+}
+
+fn hasPlace(key String) bool { sidebar.With(fn(s sidebarState) bool capture(key) { s.places.Has(key) }) }
+
+fn addPlace(box sit.Box, name String, path String, iconName String) void {
+    if path == "" return
+    const row = sinty.NewSidebarRow(iconName, name)
+    keepPlace(locationUri(path), row.Button.AsWidget())
+    if path == "trash://" { sidebar.Edit(fn(&s sidebarState) void capture(row) { s.trash = .Some(row) }) }
+    const place = text.Copy(path)
+    discard row.Button.OnClicked(fn() void capture($place) {
+        if isAddress(place) {
+            clearSearch()
+            navigateToUri(place)
+            return
+        }
+        navigateUser(place)
+    })
+    if !isAddress(path) { addFolderDrop(row.Button, path) }
+    box.Append(row.Button)
+}
+
+/// The files a drop carries, whatever form they come in.
+fn droppedFiles(value sit.ContentValue) texts.List {
+    var found = texts.NewList()
+    if value.Holds("GdkFileList") {
+        const files = value.GetFiles()
+        var index = 0
+        while index < files.Len() {
+            files.Visit(index, fn(file String) void capture(&found) { found.Append(locationOf(file)) })
+            index += 1
+        }
+        return found
+    }
+    if value.Holds("GFile") {
+        const file = value.GetFile()
+        if file != "" { found.Append(locationOf(file)) }
+        return found
+    }
+    const lines = texts.Split(value.GetString(), 10)
+    var index = 0
+    while index < lines.Len() {
+        const line = texts.Trim(lines.At(index))
+        index += 1
+        if text.StartsWith(line, "file://") || text.StartsWith(line, "/") { found.Append(locationOf(line)) }
+    }
+    found
+}
+
+fn addFolderDrop(widget sit.Widget, folder String) void {
+    const drop = sit.NewDropTarget("GdkFileList", sit.DragActionCopy() | sit.DragActionMove())
+    drop.SetGtypes(["GdkFileList", "GFile", "gchararray"])
+    const target = text.Copy(folder)
+    discard drop.OnDrop(fn(value sit.ContentValue, x f64, y f64) bool capture(drop, $target) {
+        discard x
+        discard y
+        const sources = droppedFiles(value)
+        if sources.Len() == 0 || !gio.FileTest(target, gio.FileTestIsDir()) return false
+        var index = 0
+        while index < sources.Len() {
+            const source = sources.At(index)
+            index += 1
+            if isAddress(source) || source == target || locationParent(source) == target return false
+        }
+        discard startTransfer(sources, target, dropMoves(drop), fn(ended FileOp) void {
+            discard ended.Id
+            refreshFolder()
+        })
+        true
+    })
+    widget.AddController(drop)
+}
+
+fn dropMoves(target sit.DropTarget) bool {
+    const drop = target.GetCurrentDrop() else { return false }
+    const drag = drop.GetDrag() else { return false }
+    drag.GetSelectedAction() == sit.DragActionMove()
+}
+
+/// Marks the place that holds a folder most closely.
+fn syncSidebarActive(location String) void {
+    if syncCloudActive(location) {
+        clearActivePlaces()
+        return
+    }
+    const uri = withSlash(locationUri(location))
+    const best = sidebar.With(fn(s sidebarState) String capture(uri) {
+        var key = ""
+        s.places.Each(fn(name String, widget sit.WidgetRef) void capture(&key, uri) {
+            discard widget
+            if text.StartsWith(uri, withSlash(name)) && text.ByteLen(name) > text.ByteLen(key) { key = text.Copy(name) }
+        })
+        key
+    })
+    clearActivePlaces()
+    const found = sidebar.With(fn(s sidebarState) Option<sit.WidgetRef> capture(best) { placeAt(s, best) })
+    match found {
+        Some(widget): widget.AddCssClass("sidebar-nav-active")
+        None: {}
+    }
+}
+
+fn placeAt(s sidebarState, key String) Option<sit.WidgetRef> {
+    var found Option<sit.WidgetRef> = .None
+    s.places.Visit(key, fn(widget sit.WidgetRef) void capture(&found) { found = .Some(widget) })
+    found
+}
+
+fn withSlash(value String) String { if text.EndsWith(value, "/") { text.Copy(value) } else { value + "/" } }
+
+fn clearActivePlaces() void {
+    var widgets = col.NewVec<sit.WidgetRef>()
+    sidebar.With(fn(s sidebarState) void capture(&widgets) {
+        s.places.Each(fn(name String, widget sit.WidgetRef) void capture(&widgets) {
+            discard name
+            widgets.Push(widget)
+        })
+    })
+    widgets.Each(fn(index i32, widget sit.WidgetRef) void {
+        discard index
+        widget.RemoveCssClass("sidebar-nav-active")
+    })
+    const disks = disksButton() else { return }
+    disks.RemoveCssClass("sidebar-nav-active")
+}
+
+fn disksButton() Option<sit.Button> { sidebar.With(fn(s sidebarState) Option<sit.Button> { s.disks }) }
+
+fn markDisksActive() void {
+    clearActivePlaces()
+    const disks = disksButton() else { return }
+    disks.AddCssClass("sidebar-nav-active")
+}
+
+struct bookmark {
+    path String
+    label String
+}
+
+/// The bookmarks file, taken over from the older place the first time.
+fn bookmarksFile() String {
+    const folder = gio.BuildFilename(gio.BuildFilename(gio.HomeDirectory(), ".config"), "singularity")
+    const file = gio.BuildFilename(folder, "bookmarks")
+    if gio.FileTest(file, gio.FileTestExists()) return file
+    const older = gio.HomeDirectory() + "/.config/gtk-3.0/bookmarks"
+    const content = gio.ReadTextFile(older, 4194304) else { return file }
+    if content == "" return file
+    discard gio.MkdirWithParents(folder, 493)
+    discard sinty.WriteTextFile(file, content)
+    file
+}
+
+fn bookmarksText() String {
+    const content = gio.ReadTextFile(bookmarksFile(), 4194304) else { return "" }
+    content
+}
+
+fn loadBookmarks() col.Vec<bookmark> {
+    var found = col.NewVec<bookmark>()
+    const lines = texts.Split(bookmarksText(), 10)
+    var index = 0
+    while index < lines.Len() {
+        const line = texts.Trim(lines.At(index))
+        index += 1
+        if !text.StartsWith(line, "file://") continue
+        var cut = texts.Find(line, " ")
+        if cut < 0 { cut = i32.Truncate(text.ByteLen(line)) }
+        const end = u64.From(cut) else { continue }
+        const path = gio.FileUriPath(texts.Slice(line, 0, end)) else { continue }
+        if !gio.FileTest(path, gio.FileTestIsDir()) continue
+        const label = texts.Trim(texts.Slice(line, end, text.ByteLen(line)))
+        found.Push(bookmark { path = text.Copy(path) label = if label != "" { label } else { gio.PathBasename(path) } })
+    }
+    found
+}
+
+fn addBookmark(path String) void {
+    const uri = locationUri(path)
+    const existing = bookmarksText()
+    if text.Contains(existing, uri) return
+    const file = bookmarksFile()
+    discard gio.MkdirWithParents(gio.PathDirname(file), 493)
+    if !sinty.WriteTextFile(file, existing + uri + " " + gio.PathBasename(path) + "\n") {
+        sit.Warning("singularity-files", "add_bookmark: cannot write " + file)
+    }
+}
+
+fn removeBookmark(path String) void {
+    const uri = locationUri(path)
+    const lines = texts.Split(bookmarksText(), 10)
+    var kept = ""
+    var index = 0
+    while index < lines.Len() {
+        const line = lines.At(index)
+        index += 1
+        const plain = texts.Trim(line)
+        if plain == "" || text.StartsWith(plain, uri) continue
+        kept = kept + line + "\n"
+    }
+    if !sinty.WriteTextFile(bookmarksFile(), kept) { sit.Warning("singularity-files", "remove_bookmark: cannot write the bookmarks") }
+}
+
+fn isBookmarked(path String) bool { text.Contains(bookmarksText(), locationUri(path)) }
+
+fn rebuildBookmarks() void {
+    const ui = shownUi() else { return }
+    clearBox(ui.Bookmarks)
+    sidebar.Edit(fn(&s sidebarState) void {
+        var index = 0
+        while index < s.bookmarkKeys.Len() {
+            discard s.places.Remove(s.bookmarkKeys.At(index))
+            index += 1
+        }
+        s.bookmarkKeys = texts.NewList()
+    })
+    const picker = pickerActive()
+    var shown = 0
+    loadBookmarks().Each(fn(index i32, mark bookmark) void capture(&shown, ui, picker) {
+        discard index
+        if !picker && isCloudPath(mark.path) return
+        if shown == 0 {
+            ui.Bookmarks.Append(sit.NewSeparator(.Horizontal))
+            ui.Bookmarks.Append(sinty.NewSidebarSectionLabel("Bookmarks"))
+        }
+        shown += 1
+        addBookmarkButton(ui.Bookmarks, mark.label, mark.path)
+    })
+}
+
+fn iconRow(iconName String, label String, spacing i32) sit.Box {
+    const row = sit.NewBox(.Horizontal, spacing)
+    const icon = sit.NewImageFromIconName(iconName)
+    icon.SetPixelSize(16)
+    row.Append(icon)
+    row.Append(sit.NewLabel(label))
+    row
+}
+
+fn addBookmarkButton(box sit.Box, name String, path String) void {
+    const button = sit.NewButton()
+    button.SetHalign(.Fill)
+    button.SetHasFrame(false)
+    button.SetChild(iconRow("folder-symbolic", name, 12))
+    const key = locationUri(path)
+    if !hasPlace(key) {
+        keepPlace(key, button.AsWidget())
+        sidebar.Edit(fn(&s sidebarState) void capture(key) { s.bookmarkKeys.Append(text.Copy(key)) })
+    }
+    const place = text.Copy(path)
+    discard button.OnClicked(fn() void capture($place) { navigateUser(place) })
+    const click = sit.NewGestureClick()
+    click.SetButton(3)
+    const removed = text.Copy(path)
+    discard click.OnPressed(fn(count i32, x f64, y f64) void capture(button, click, $removed) {
+        discard count
+        const menu = sinty.NewContextMenu(button)
+        pointMenu(menu, x, y)
+        const target = text.Copy(removed)
+        menu.AddItem("Remove Bookmark", "list-remove-symbolic", fn() void capture($target) { removeBookmark(target) })
+        menu.Popup()
+        discard click.SetState(.Claimed)
+    })
+    button.AddController(click)
+    addFolderDrop(button, path)
+    box.Append(button)
+}
+
+fn pointMenu(menu sinty.ContextMenu, x f64, y f64) void { menu.PointAt(i32.Truncate(x), i32.Truncate(y)) }
+
+fn watchBookmarks() void {
+    const file = bookmarksFile()
+    discard gio.MkdirWithParents(gio.PathDirname(file), 493)
+    const monitor = gio.MonitorPath(file, false, fn(path String, other String, event gio.FileEvent) void {
+        discard path
+        discard other
+        const matters = match event {
+            ChangesDone: true
+            Created: true
+            Deleted: true
+            _: false
+        }
+        if matters { rebuildBookmarks() }
+    })
+    sidebar.Edit(fn(&s sidebarState) void capture(monitor) { s.bookmarkMonitor = monitor })
+}
+
+/// Lets a folder dropped on the sidebar become a bookmark.
+fn addBookmarkDrop(places sit.Box) void {
+    const drop = sit.NewDropTarget("gchararray", sit.DragActionCopy())
+    discard drop.OnDrop(fn(value sit.ContentValue, x f64, y f64) bool {
+        discard x
+        discard y
+        const first = texts.Trim(texts.Split(texts.Trim(value.GetString()), 10).At(0))
+        if !text.StartsWith(first, "file://") return false
+        const path = gio.FileUriPath(first) else { return false }
+        if !gio.FileTest(path, gio.FileTestIsDir()) return false
+        addBookmark(path)
+        true
+    })
+    places.AddController(drop)
+}
+
+/// Keeps the icon of the trash in step with what is in it.
+fn watchTrash() void {
+    refreshTrashIcon()
+    const folder = gio.BuildFilename(homeTrash(), "files")
+    const monitor = gio.MonitorPath(folder, true, fn(path String, other String, event gio.FileEvent) void {
+        discard path
+        discard other
+        discard event
+        refreshTrashIcon()
+    })
+    sidebar.Edit(fn(&s sidebarState) void capture(monitor) { s.trashMonitor = monitor })
+}
+
+fn refreshTrashIcon() void {
+    discard sinty.RunWithResult<bool>(fn() bool { trashIsFull() }, fn(full bool) void {
+        const row = sidebar.With(fn(s sidebarState) Option<sinty.SidebarRow> { s.trash })
+        match row {
+            Some(found): found.UpdateIconName(if full { "user-trash-full-symbolic" } else { "user-trash-symbolic" })
+            None: {}
+        }
+    })
+}
+
+fn rebuildDevices() void {
+    const ui = shownUi() else { return }
+    clearBox(ui.Devices)
+    ui.Devices.Append(sit.NewSeparator(.Horizontal))
+    ui.Devices.Append(sinty.NewSidebarSectionLabel("Devices"))
+    const button = sit.NewButton()
+    button.AddCssClass("flat")
+    const row = iconRow("drive-multidisk-symbolic", tr("Disks"), 8)
+    button.SetChild(row)
+    discard button.OnClicked(fn() void { showDisksPage() })
+    sidebar.Edit(fn(&s sidebarState) void capture(button) { s.disks = .Some(button) })
+    ui.Devices.Append(button)
+    markTroubledDrives(row, button)
+    appendNearbyDevices(ui.Devices)
+}
+
+fn appendNearbyDevices(box sit.Box) void {
+    const nearby = services.NearbyClientDefault()
+    const watched = sidebar.Edit(fn(&s sidebarState) bool {
+        const before = s.nearbyWatched
+        s.nearbyWatched = true
+        before
+    })
+    if !watched {
+        nearby.OnChanged(fn() void { rebuildDevices() })
+        nearby.Start()
+    }
+    nearby.UsableDevices().Each(fn(index i32, device services.NearbyDevice) void capture(box) {
+        discard index
+        const button = sit.NewButton()
+        button.AddCssClass("flat")
+        button.SetTooltipText(gio.StrdupPrintf(tr("Drop files here to send them to %s"), [gio.PrintfS(device.Name)]))
+        button.SetChild(iconRow(device.IconName, device.Name, 8))
+        const name = text.Copy(device.Name)
+        discard button.OnClicked(fn() void capture($name) {
+            showToast(gio.StrdupPrintf(tr("Drop files on %s to send"), [gio.PrintfS(name)]))
+        })
+        const drop = sit.NewDropTarget("GdkFileList", sit.DragActionCopy())
+        const id = text.Copy(device.Id)
+        const label = text.Copy(device.Name)
+        discard drop.OnDrop(fn(value sit.ContentValue, x f64, y f64) bool capture($id, $label) {
+            discard x
+            discard y
+            const files = droppedFiles(value)
+            if files.Len() == 0 return false
+            const count = files.Len()
+            const target = text.Copy(label)
+            services.NearbyClientDefault().ShareFiles(id, urisOf(files), fn(transfer String, problem String) void capture(count, $target) {
+                discard transfer
+                if problem != "" {
+                    showToast(gio.StrdupPrintf(tr("Couldn't send to %s: %s"), [gio.PrintfS(target), gio.PrintfS(problem)]))
+                    return
+                }
+                const line = trN("Sending %d file to %s", "Sending %d files to %s", count)
+                showToast(gio.StrdupPrintf(line, [gio.PrintfD(i64.From(count)), gio.PrintfS(target)]))
+            })
+            true
+        })
+        button.AddController(drop)
+        box.Append(button)
+    })
+}
+
+/// The preferred icon of a drive that the theme has, or a removable drive.
+fn driveIcon(names texts.List) String {
+    const display = sit.DisplayGetDefault() else { return "drive-removable-media" }
+    const theme = sit.IconThemeGetForDisplay(display)
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        if !text.EndsWith(name, "-symbolic") && theme.HasIcon(name) return name
+        index += 1
+    }
+    index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        if theme.HasIcon(name) return name
+        index += 1
+    }
+    "drive-removable-media"
+}
+
+struct storageEntry {
+    name String
+    icon String
+    path String
+    volume Option<services.Volume>
+}
+
+/// The disks and mounted folders to offer, in the order of the volume monitor.
+fn listStorage() col.Vec<storageEntry> {
+    const monitor = services.VolumeMonitorDefault()
+    var entries = col.NewVec<storageEntry>()
+    var seen = texts.NewList()
+    monitor.Volumes().Each(fn(index i32, volume services.Volume) void capture(&entries, &seen) {
+        discard index
+        const icon = driveIcon(volume.Icons)
+        const name = if volume.Name != "" { text.Copy(volume.Name) } else { tr("Volume") }
+        if volume.MountPoint == "/" return
+        if volume.MountPoint != "" {
+            seen.Append(text.Copy(volume.MountPoint))
+            entries.Push(storageEntry { name = name icon = icon path = text.Copy(volume.MountPoint) volume = .None })
+            return
+        }
+        if volume.CanMount() { entries.Push(storageEntry { name = name icon = icon path = "" volume = .Some(volume.Clone()) }) }
+    })
+    monitor.Mounts().Each(fn(index i32, mount services.Mount) void capture(&entries, &seen) {
+        discard index
+        if mount.Volume != "" || mount.Path == "/" || seen.Contains(mount.Path) return
+        const name = if mount.Name != "" { text.Copy(mount.Name) } else { gio.PathBasename(mount.Path) }
+        entries.Push(storageEntry { name = name icon = driveIcon(mount.Icons) path = text.Copy(mount.Path) volume = .None })
+    })
+    entries
+}
+
+fn copyVolume(volume Option<services.Volume>) Option<services.Volume> {
+    match volume {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn mountAndOpen(volume services.Volume) void {
+    if volume.Encrypted {
+        const wanted = volume.Clone()
+        askPassphrase(volume.Name, fn(secret String) void capture($wanted) { mountWith(wanted, secret) })
+        return
+    }
+    mountWith(volume, "")
+}
+
+fn mountWith(volume services.Volume, passphrase String) void {
+    services.VolumeMonitorDefault().MountVolume(volume, passphrase, fn(path String, problem String) void {
+        if problem != "" {
+            sit.Warning("singularity-files", "Failed to mount volume: " + problem)
+            return
+        }
+        if path != "" { navigateUser(path) }
+    })
+}
+
+fn rebuildPickerDevices() void {
+    const ui = shownUi() else { return }
+    clearBox(ui.Devices)
+    var any = false
+    listStorage().Each(fn(index i32, entry storageEntry) void capture(&any, ui) {
+        discard index
+        if !any {
+            ui.Devices.Append(sit.NewSeparator(.Horizontal))
+            ui.Devices.Append(sinty.NewSidebarSectionLabel(tr("Devices")))
+            any = true
+        }
+        if entry.path != "" {
+            addDiskButton(ui.Devices, entry.name, entry.path, entry.icon)
+            return
+        }
+        const wanted = copyVolume(entry.volume) else { return }
+        const row = sinty.NewSidebarRow(entry.icon, entry.name)
+        discard row.Button.OnClicked(fn() void capture($wanted) { mountAndOpen(wanted) })
+        ui.Devices.Append(row.Button)
+    })
+}
+
+struct diskUsage {
+    total u64
+    free u64
+}
+
+fn usageOf(path String) diskUsage {
+    const info = gio.QueryFilesystemInfo(path) else { return diskUsage { total = 0 free = 0 } }
+    diskUsage { total = info.Size free = info.Free }
+}
+
+/// Reads the space of a disk without holding up the window.
+fn readUsage(path String, $done fn(diskUsage) void) void {
+    const place = text.Copy(path)
+    discard sinty.RunWithResult<diskUsage>(fn() diskUsage capture($place) { usageOf(place) }, $done)
+}
+
+fn usedShare(usage diskUsage) f64 {
+    if usage.total == 0 || usage.free > usage.total return 0.0
+    reals.OfUnsigned(usage.total - usage.free) / reals.OfUnsigned(usage.total)
+}
+
+fn addDiskButton(box sit.Box, name String, path String, iconName String) void {
+    const button = sit.NewButton()
+    button.SetHalign(.Fill)
+    button.SetHasFrame(false)
+    const outer = sit.NewBox(.Vertical, 2)
+    outer.SetMarginTop(2)
+    outer.SetMarginBottom(2)
+    const row = sit.NewBox(.Horizontal, 8)
+    const icon = sit.NewImageFromIconName(iconName)
+    icon.SetPixelSize(16)
+    row.Append(icon)
+    const label = sit.NewLabel(name)
+    label.SetHexpand(true)
+    label.SetXalign(0.0)
+    label.SetEllipsize(.End)
+    row.Append(label)
+    outer.Append(row)
+    const bar = usageBar()
+    bar.SetMarginStart(24)
+    bar.SetMarginEnd(4)
+    bar.SetVisible(false)
+    outer.Append(bar)
+    button.SetChild(outer)
+    const place = text.Copy(path)
+    discard button.OnClicked(fn() void capture($place) { navigateUser(place) })
+    box.Append(button)
+    readUsage(path, fn(usage diskUsage) void capture(bar) {
+        if usage.total == 0 return
+        const share = usedShare(usage)
+        bar.SetValue(share)
+        bar.SetVisible(true)
+        if share > 0.9 {
+            bar.RemoveCssClass("disk-usage-moderate")
+            bar.AddCssClass("disk-usage-high")
+            return
+        }
+        if share > 0.75 {
+            bar.RemoveCssClass("disk-usage-high")
+            bar.AddCssClass("disk-usage-moderate")
+        }
+    })
+}
+
+fn usageBar() sit.LevelBar {
+    const bar = sit.NewLevelBar()
+    bar.SetMinValue(0.0)
+    bar.SetMaxValue(1.0)
+    bar.SetValue(0.0)
+    bar.AddCssClass("disk-usage-bar")
+    bar
+}
+
+fn conditionRank(condition services.DriveCondition) i32 {
+    match condition {
+        Unknown: 0
+        Good: 1
+        Watch: 2
+        Worn: 3
+        Failing: 4
+    }
+}
+
+fn conditionClass(health services.DriveHealth) String { if conditionRank(health.Condition) == 4 { "error" } else { "warning" } }
+
+fn markTroubledDrives(row sit.Box, button sit.Button) void {
+    services.DriveHealthAll(fn(drives col.Vec<services.DriveHealth>) void capture(row, button) {
+        var worst Option<services.DriveHealth> = .None
+        var rank = -1
+        drives.Each(fn(index i32, health services.DriveHealth) void capture(&worst, &rank) {
+            discard index
+            if health.Device == "" || !health.Troubled() || conditionRank(health.Condition) <= rank return
+            rank = conditionRank(health.Condition)
+            worst = .Some(health.Clone())
+        })
+        const found = worst else { return }
+        const parent = row.GetParent() else { return }
+        discard parent
+        const mark = sit.NewImageFromIconName(found.IconName())
+        mark.SetPixelSize(16)
+        mark.SetHexpand(true)
+        mark.SetHalign(.End)
+        mark.AddCssClass(conditionClass(found))
+        row.Append(mark)
+        const name = if found.Name != "" { text.Copy(found.Name) } else { tr("USB Drive") }
+        button.SetTooltipText(name + ": " + found.Summary())
+    })
+}
+
+fn deviceForPath(path String) String {
+    const monitor = services.VolumeMonitorDefault()
+    var device = ""
+    monitor.Volumes().Each(fn(index i32, volume services.Volume) void capture(&device, path) {
+        discard index
+        if volume.MountPoint == path { device = text.Copy(volume.Device) }
+    })
+    device
+}
+
+fn showDriveHealth(card sit.Box, button sit.Button, device String) void {
+    services.DriveHealthLookup(device, fn(found Option<services.DriveHealth>) void capture(card, button) {
+        const health = found else { return }
+        if !health.Troubled() return
+        const line = sit.NewBox(.Horizontal, 4)
+        line.SetHalign(.Center)
+        const mark = sit.NewImageFromIconName(health.IconName())
+        mark.SetPixelSize(16)
+        const tone = conditionClass(health)
+        mark.AddCssClass(tone)
+        line.Append(mark)
+        const label = sit.NewLabel(if tone == "error" { tr("Failing") } else { tr("Worn") })
+        label.AddCssClass(tone)
+        label.AddCssClass("caption")
+        line.Append(label)
+        card.Append(line)
+        button.SetTooltipText(health.Summary() + "\n" + health.Explain())
+    })
+}
+
+/// Shows every disk as a card.
+fn showDisksPage() void {
+    const ui = shownUi() else { return }
+    stopWatching()
+    clearBox(ui.PathBar)
+    appendPathRoot(ui.PathBar, "drive-harddisk-symbolic", "Disks", fn() void { showDisksPage() })
+    ui.DisksBox.RemoveAll()
+    setCurrentFolder("")
+    updateMenuActions()
+    ui.EmptyTrashButton.SetVisible(false)
+    ui.CountLabel.SetLabel("")
+    markDisksActive()
+    addDiskCard(ui.DisksBox, "File System", "/", "drive-harddisk", gio.HomeDirectory())
+    const linux = ushLinuxHome()
+    if linux != "" { addDiskCard(ui.DisksBox, "Linux files", linux, "ush-penguin", linux) }
+    const developer = ushDevHome()
+    if developer != "" { addDiskCard(ui.DisksBox, "Developer files", developer, "applications-engineering", developer) }
+    listStorage().Each(fn(index i32, entry storageEntry) void capture(ui) {
+        discard index
+        if entry.path != "" {
+            addDiskCard(ui.DisksBox, entry.name, entry.path, entry.icon, entry.path)
+            return
+        }
+        const wanted = copyVolume(entry.volume) else { return }
+        addVolumeCard(ui.DisksBox, entry.name, entry.icon, wanted)
+    })
+    ui.Views.SetVisibleChildName("disks")
+}
+
+fn diskCardBody(name String, iconName String) sit.Box {
+    const box = sit.NewBox(.Vertical, 8)
+    box.SetMarginTop(14)
+    box.SetMarginBottom(12)
+    box.SetMarginStart(12)
+    box.SetMarginEnd(12)
+    const icon = sit.NewImageFromIconName(iconName)
+    icon.SetPixelSize(56)
+    icon.SetHalign(.Center)
+    box.Append(icon)
+    const label = sit.NewLabel(name)
+    label.SetHalign(.Center)
+    label.SetEllipsize(.End)
+    label.SetMaxWidthChars(12)
+    box.Append(label)
+    box
+}
+
+fn diskCaption(value String) sit.Label {
+    const label = sit.NewLabel(value)
+    label.AddCssClass("dim-label")
+    label.SetHalign(.Center)
+    label.SetEllipsize(.End)
+    label.SetMaxWidthChars(14)
+    label
+}
+
+fn placeDiskCard(box sit.FlowBox, body sit.Box) sit.Button {
+    const button = sit.NewButton()
+    button.SetHasFrame(true)
+    button.AddCssClass("disk-card")
+    button.SetSizeRequest(160, 160)
+    button.SetChild(body)
+    const child = sit.NewFlowBoxChild()
+    child.SetChild(button)
+    child.AddCssClass("disk-card-child")
+    child.SetFocusable(false)
+    child.SetHalign(.Start)
+    child.SetValign(.Start)
+    box.Append(child)
+    button
+}
+
+fn addDiskCard(box sit.FlowBox, name String, path String, iconName String, measured String) void {
+    const body = diskCardBody(name, iconName)
+    const bar = usageBar()
+    body.Append(bar)
+    const size = diskCaption("")
+    body.Append(size)
+    const button = placeDiskCard(box, body)
+    const place = text.Copy(path)
+    discard button.OnClicked(fn() void capture($place) { navigateUser(place) })
+    const device = deviceForPath(path)
+    if device != "" { showDriveHealth(body, button, device) }
+    readUsage(measured, fn(usage diskUsage) void capture(bar, size) {
+        if usage.total > 0 { bar.SetValue(usedShare(usage)) }
+        size.SetLabel(gio.StrdupPrintf(tr("%s free of %s"), [
+            gio.PrintfS(gio.FormatSize(usage.free)), gio.PrintfS(gio.FormatSize(usage.total))
+        ]))
+    })
+}
+
+fn addVolumeCard(box sit.FlowBox, name String, iconName String, $volume services.Volume) void {
+    const body = diskCardBody(name, iconName)
+    body.Append(diskCaption(tr("Click to mount")))
+    const button = placeDiskCard(box, body)
+    discard button.OnClicked(fn() void capture($volume) { mountAndOpen(volume) })
+}

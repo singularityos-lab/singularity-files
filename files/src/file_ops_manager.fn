@@ -1,0 +1,977 @@
+package main
+
+import reals
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.fs
+import std.format
+import std.text
+import texts
+
+/// What to do with an item whose name is taken.
+enum ConflictChoice {
+    Replace
+    KeepBoth
+    Skip
+    Merge
+    Cancel
+}
+
+/// What an operation does.
+enum OpKind {
+    Transfer
+    Extract
+    Create
+}
+
+/// An item that cannot be placed because its name is taken.
+struct ConflictRequest {
+    Kind OpKind
+    IsMove bool
+    Source String
+    Target String
+    SourceInfo FileDetails
+    TargetInfo FileDetails
+    SuggestedName String
+
+    fn BothFolders(self) bool { self.SourceInfo.IsDir && self.TargetInfo.IsDir }
+}
+
+/// The answer to a conflict; ApplyAll keeps it for the rest of the operation.
+struct ConflictReply {
+    Choice ConflictChoice
+    ApplyAll bool
+    NewName String
+}
+
+/// The state of a long operation, as the window shows it.
+struct FileOp implements col.Cloner<FileOp> {
+    Id i32
+    DisplayName String
+    Kind OpKind
+    IsMove bool
+    TotalBytes i64
+    DoneBytes i64
+    TotalFiles i32
+    DoneFiles i32
+    Finished bool
+    Errored bool
+    ErrorMessage String
+    Cancelled bool
+    Skipped i32
+    Rejected i32
+    Waiting bool
+    ResultPath String
+    Outputs i32
+
+    fn Clone(self) FileOp {
+        FileOp {
+            Id = self.Id DisplayName = text.Copy(self.DisplayName) Kind = self.Kind IsMove = self.IsMove
+            TotalBytes = self.TotalBytes DoneBytes = self.DoneBytes TotalFiles = self.TotalFiles DoneFiles = self.DoneFiles
+            Finished = self.Finished Errored = self.Errored ErrorMessage = text.Copy(self.ErrorMessage)
+            Cancelled = self.Cancelled Skipped = self.Skipped Rejected = self.Rejected Waiting = self.Waiting
+            ResultPath = text.Copy(self.ResultPath) Outputs = self.Outputs
+        }
+    }
+}
+
+struct opsState {
+    ops col.Map<FileOp>
+    stops col.Map<concurrent.CancellationSource>
+    endings col.Map<fn(FileOp) void>
+    order texts.List
+    counter i32
+    emitting bool
+    bar Option<sit.WidgetRef>
+    changed Option<sinty.Callback<bool>>
+    conflict Option<fn(ConflictRequest, fn(ConflictReply) void) void>
+    password Option<fn(String, bool, fn(Option<String>) void) void>
+}
+
+@threadlocal
+var opsBook opsState = opsState {
+    ops = col.NewMap<FileOp>() stops = col.NewMap<concurrent.CancellationSource>() endings = col.NewMap<fn(FileOp) void>()
+    order = texts.NewList() counter = 0 emitting = false bar = .None changed = .None conflict = .None password = .None
+}
+
+/// Sets what hears that the list of operations changed.
+fn onOpsChanged($handler fn() void) void {
+    const callback = sinty.NewCallback<bool>(fn(on bool) void capture($handler) {
+        discard on
+        handler()
+    })
+    var pending Option<sinty.Callback<bool>> = .Some($callback)
+    opsBook.Edit(fn(&s opsState) void capture(&pending) { s.changed = replace pending with .None })
+}
+
+/// Sets what asks a person about a taken name.
+fn onConflict($handler fn(ConflictRequest, fn(ConflictReply) void) void) void {
+    var pending Option<fn(ConflictRequest, fn(ConflictReply) void) void> = .Some($handler)
+    opsBook.Edit(fn(&s opsState) void capture(&pending) { s.conflict = replace pending with .None })
+}
+
+/// Sets what asks for the password of an archive; the flag tells that the last one was wrong.
+fn onPasswordNeeded($handler fn(String, bool, fn(Option<String>) void) void) void {
+    var pending Option<fn(String, bool, fn(Option<String>) void) void> = .Some($handler)
+    opsBook.Edit(fn(&s opsState) void capture(&pending) { s.password = replace pending with .None })
+}
+
+/// Sets the bar whose presence on screen gives the operations their full speed.
+fn setOpsBar(bar sit.Widget) void {
+    const shown = bar.AsWidget()
+    opsBook.Edit(fn(&s opsState) void capture(shown) { s.bar = .Some(shown) })
+}
+
+fn opsChanged() void {
+    const callback = opsBook.Edit(fn(&s opsState) Option<sinty.Callback<bool>> { sharedCallback(s.changed) }) else { return }
+    callback.Call(true)
+}
+
+fn sharedCallback(callback Option<sinty.Callback<bool>>) Option<sinty.Callback<bool>> {
+    match callback {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+/// Lists the operations, oldest first.
+fn listOps() col.Vec<FileOp> {
+    opsBook.Edit(fn(&s opsState) col.Vec<FileOp> {
+        var list = col.NewVec<FileOp>()
+        var index = 0
+        while index < s.order.Len() {
+            s.ops.Visit(s.order.At(index), fn(op FileOp) void capture(&list) { list.Push(op.Clone()) })
+            index += 1
+        }
+        list
+    })
+}
+
+fn findOp(id i32) Option<FileOp> {
+    opsBook.Edit(fn(&s opsState) Option<FileOp> capture(id) {
+        var found Option<FileOp> = .None
+        s.ops.Visit(format.I32(id), fn(op FileOp) void capture(&found) { found = .Some(op.Clone()) })
+        found
+    })
+}
+
+fn changeOp(id i32, change fn(&FileOp) void) void {
+    opsBook.Edit(fn(&s opsState) void capture(id, change) { s.ops.Edit(format.I32(id), change) })
+}
+
+/// Stops an operation.
+fn cancelOp(id i32) void {
+    opsBook.Edit(fn(&s opsState) void capture(id) {
+        s.stops.Visit(format.I32(id), fn(source concurrent.CancellationSource) void { source.Cancel() })
+    })
+    changeOp(id, fn(&op FileOp) void { op.Cancelled = true })
+}
+
+fn addOp(name String, kind OpKind, isMove bool, files i32, $ending fn(FileOp) void) i32 {
+    var pending Option<fn(FileOp) void> = .Some($ending)
+    const id = opsBook.Edit(fn(&s opsState) i32 capture(&pending, name, kind, isMove, files) {
+        s.counter += 1
+        const id = s.counter
+        const key = format.I32(id)
+        s.ops.Set(key, FileOp {
+            Id = id DisplayName = text.Copy(name) Kind = kind IsMove = isMove TotalBytes = 0 DoneBytes = 0 TotalFiles = files
+            DoneFiles = 0 Finished = false Errored = false ErrorMessage = "" Cancelled = false Skipped = 0 Rejected = 0
+            Waiting = false ResultPath = "" Outputs = 0
+        })
+        s.stops.Set(key, concurrent.NewCancellationSource())
+        const held = replace pending with .None
+        match held {
+            Some(callback): s.endings.Set(key, $callback)
+            None: {}
+        }
+        s.order.Append(text.Copy(key))
+        id
+    })
+    opsChanged()
+    emitLauncherEntry()
+    id
+}
+
+fn stopOf(id i32) concurrent.Cancellation {
+    opsBook.Edit(fn(&s opsState) concurrent.Cancellation capture(id) {
+        var token Option<concurrent.Cancellation> = .None
+        s.stops.Visit(format.I32(id), fn(source concurrent.CancellationSource) void capture(&token) { token = .Some(source.Token()) })
+        const found = token else { return concurrent.NewCancellationSource().Token() }
+        found
+    })
+}
+
+fn opTitle(isMove bool, sources texts.List, folder String) String {
+    const verb = if isMove { "Moving" } else { "Copying" }
+    if sources.Len() == 1 return verb + " " + gio.PathBasename(sources.At(0))
+    verb + " " + format.I32(sources.Len()) + " items to " + gio.PathBasename(folder)
+}
+
+/// Copies or moves items into a folder and returns the number of the operation.
+fn startTransfer(sources texts.List, folder String, isMove bool, $ending fn(FileOp) void) i32 {
+    const id = addOp(opTitle(isMove, sources, folder), .Transfer, isMove, 0, $ending)
+    const items = sources.Copy()
+    const target = text.Copy(folder)
+    runOp(id, fn(&run opRun) Result<void, gio.GioError> capture($items, $target, isMove) {
+        run.transferAll(items, target, isMove)
+    })
+    id
+}
+
+/// Moves items to the Trash and returns the number of the operation.
+fn startTrash(sources texts.List, $ending fn(FileOp) void) i32 {
+    const title = if sources.Len() == 1 {
+        "Moving " + gio.PathBasename(sources.At(0)) + " to Trash"
+    } else {
+        "Moving " + format.I32(sources.Len()) + " items to Trash"
+    }
+    const id = addOp(title, .Transfer, true, sources.Len(), $ending)
+    const items = sources.Copy()
+    runOp(id, fn(&run opRun) Result<void, gio.GioError> capture($items) { run.trashAll(items) })
+    id
+}
+
+/// What to extract and how.
+struct ExtractJob {
+    ArchivePath String
+    DestDir String
+    ReadOnly bool
+    UseTrash bool
+}
+
+/// Extracts an archive and returns the number of the operation.
+fn startExtract($job ExtractJob, title String, $ending fn(FileOp) void) i32 {
+    const id = addOp(title, .Extract, false, 0, $ending)
+    const total = archiveInputSize(job.ArchivePath)
+    changeOp(id, fn(&op FileOp) void capture(total) { op.TotalBytes = total })
+    runOp(id, fn(&run opRun) Result<void, gio.GioError> capture($job) { run.extract(job) })
+    id
+}
+
+/// What to put in a new archive.
+struct CreateJob {
+    Sources texts.List
+    OutputPath String
+    Kind ArchiveKind
+    Level CompressionLevel
+    Password String
+    VolumeSize i64
+}
+
+/// Creates an archive and returns the number of the operation.
+fn startCreate($job CreateJob, $ending fn(FileOp) void) i32 {
+    const title = gio.StrdupPrintf(tr("Creating %s"), [gio.PrintfS(gio.PathBasename(job.OutputPath))])
+    const id = addOp(title, .Create, false, 0, $ending)
+    runOp(id, fn(&run opRun) Result<void, gio.GioError> capture($job) { run.create(job) })
+    id
+}
+
+fn runOp(id i32, $work transferable fn(&opRun) Result<void, gio.GioError>) void {
+    const stop = stopOf(id)
+    const dispatcher = sit.GetUiDispatcher()
+    const bar = opsBook.Edit(fn(&s opsState) Option<sit.WidgetRef> { s.bar })
+    const background = match bar {
+        Some(widget): sinty.NewBackgroundWork(widget)
+        None: sinty.EnterBackgroundWork()
+    }
+    const joined = background.Share()
+    const started = sinty.RunWithResult<opResult>(
+        fn() opResult capture($work, $stop, $dispatcher, $joined, id) {
+            joined.Enter()
+            var run = opRun {
+                id = id stop = stop.Clone() dispatcher = dispatcher.Clone() tally = newTally() filePolicy = .None folderPolicy = .None last = 0
+            }
+            const outcome = work(&run)
+            joined.Finish()
+            const problem = match outcome {
+                Ok: Option<gio.GioError>.None
+                Err(error): Option<gio.GioError>.Some(error)
+            }
+            opResult { tally = run.tally.Clone() problem = problem }
+        },
+        fn(result opResult) void capture(id, $background) {
+            background.Unfollow()
+            finishOp(id, result)
+        }
+    )
+    if !started {
+        finishOp(id, opResult { tally = newTally() problem = .Some(ioProblem(gio.IoErrorFailed(), "no worker thread")) })
+    }
+}
+
+struct opResult {
+    tally opTally
+    problem Option<gio.GioError>
+}
+
+/// The counters a worker keeps and the window copies.
+struct opTally implements col.Cloner<opTally> {
+    totalBytes i64
+    doneBytes i64
+    totalFiles i32
+    doneFiles i32
+    skipped i32
+    rejected i32
+    outputs i32
+    result String
+    lastError String
+
+    fn Clone(self) opTally {
+        opTally {
+            totalBytes = self.totalBytes doneBytes = self.doneBytes totalFiles = self.totalFiles doneFiles = self.doneFiles
+            skipped = self.skipped rejected = self.rejected outputs = self.outputs result = text.Copy(self.result)
+            lastError = text.Copy(self.lastError)
+        }
+    }
+}
+
+fn newTally() opTally {
+    opTally {
+        totalBytes = 0 doneBytes = 0 totalFiles = 0 doneFiles = 0 skipped = 0 rejected = 0 outputs = 0 result = "" lastError = ""
+    }
+}
+
+fn applyTally(id i32, tally opTally) void {
+    changeOp(id, fn(&op FileOp) void capture(tally) {
+        if tally.totalBytes > 0 { op.TotalBytes = tally.totalBytes }
+        if tally.totalFiles > 0 { op.TotalFiles = tally.totalFiles }
+        op.DoneBytes = tally.doneBytes
+        op.DoneFiles = tally.doneFiles
+        op.Skipped = tally.skipped
+        op.Rejected = tally.rejected
+        op.Outputs = tally.outputs
+        op.ResultPath = text.Copy(tally.result)
+    })
+}
+
+fn settleOp(id i32, failure Option<gio.GioError>, lastError String) void {
+    match failure {
+        Some(problem): {
+            const cancelled = problem.Domain == .Io && problem.Code == gio.IoErrorCancelled()
+            changeOp(id, fn(&op FileOp) void capture(cancelled, problem) {
+                if cancelled {
+                    op.Cancelled = true
+                } else {
+                    op.Errored = true
+                    op.ErrorMessage = text.Copy(problem.Message)
+                }
+            })
+        }
+        None: {
+            const message = text.Copy(lastError)
+            if message != "" {
+                changeOp(id, fn(&op FileOp) void capture(message) {
+                    op.Errored = true
+                    op.ErrorMessage = text.Copy(message)
+                })
+            }
+        }
+    }
+}
+
+fn finishOp(id i32, result opResult) void {
+    applyTally(id, result.tally)
+    settleOp(id, result.problem, result.tally.lastError)
+    const ending = opsBook.Edit(fn(&s opsState) Option<fn(FileOp) void> capture(id) { s.endings.Remove(format.I32(id)) })
+    const op = findOp(id) else { return }
+    match ending {
+        Some(callback): callback(op)
+        None: {}
+    }
+    changeOp(id, fn(&op FileOp) void {
+        if op.TotalBytes > 0 && op.DoneBytes < op.TotalBytes { op.DoneBytes = op.TotalBytes }
+        if op.TotalFiles > 0 && op.DoneFiles < op.TotalFiles { op.DoneFiles = op.TotalFiles }
+    })
+    emitLauncherEntry()
+    opsChanged()
+    const linger u32 = if op.Errored { 12000 } else { 3000 }
+    discard sit.AddTimeout(0, 1500, fn() bool capture(id, linger) {
+        changeOp(id, fn(&op FileOp) void { op.Finished = true })
+        emitLauncherEntry()
+        opsChanged()
+        discard sit.AddTimeout(0, linger, fn() bool capture(id) {
+            forgetOp(id)
+            false
+        })
+        false
+    })
+}
+
+fn forgetOp(id i32) void {
+    opsBook.Edit(fn(&s opsState) void capture(id) {
+        const key = format.I32(id)
+        discard s.ops.Remove(key)
+        discard s.stops.Remove(key)
+        var kept = texts.NewList()
+        var index = 0
+        while index < s.order.Len() {
+            if s.order.At(index) != key { kept.Append(s.order.At(index)) }
+            index += 1
+        }
+        s.order = kept
+    })
+    emitLauncherEntry()
+    opsChanged()
+}
+
+/// Tells how far all running operations are, from 0 to 1.
+fn aggregateFraction() f64 {
+    var bytes i64 = 0
+    var bytesDone i64 = 0
+    var files = 0
+    var filesDone = 0
+    const ops = listOps()
+    var index = 0
+    while index < ops.Len() {
+        const op = col.At(ops, index)
+        index += 1
+        if op.Finished continue
+        if op.TotalBytes > 0 { bytes += op.TotalBytes }
+        bytesDone += op.DoneBytes
+        files += op.TotalFiles
+        filesDone += op.DoneFiles
+    }
+    if bytes > 0 return clampUnit(reals.Of(bytesDone) / reals.Of(bytes))
+    if files > 0 return clampUnit(f64.From(filesDone) / f64.From(files))
+    0.0
+}
+
+fn clampUnit(value f64) f64 {
+    if value < 0.0 return 0.0
+    if value > 1.0 return 1.0
+    value
+}
+
+/// Counts the operations that still run.
+fn activeOps() i32 {
+    var count = 0
+    const ops = listOps()
+    var index = 0
+    while index < ops.Len() {
+        if !col.At(ops, index).Finished { count += 1 }
+        index += 1
+    }
+    count
+}
+
+fn scheduleEmit() void {
+    const waiting = opsBook.Edit(fn(&s opsState) bool {
+        const before = s.emitting
+        s.emitting = true
+        before
+    })
+    if waiting return
+    discard sit.AddTimeout(0, 100, fn() bool {
+        opsBook.Edit(fn(&s opsState) void { s.emitting = false })
+        emitLauncherEntry()
+        false
+    })
+}
+
+fn launcherLabel(active i32) String {
+    if active != 1 return format.I32(active) + " file operations"
+    const ops = listOps()
+    var index = 0
+    while index < ops.Len() {
+        const op = col.At(ops, index)
+        if !op.Finished return text.Copy(op.DisplayName)
+        index += 1
+    }
+    "Working…"
+}
+
+/// Tells the dock how many operations run and how far they are.
+fn emitLauncherEntry() void {
+    const bus = sinty.SessionBus() else { return }
+    const active = activeOps()
+    var entry = sinty.NewVariantBuilder("a{sv}")
+    entry.AddEntry("count", sinty.VariantInt64(i64.From(active)))
+    entry.AddEntry("count-visible", sinty.VariantBool(active > 0))
+    entry.AddEntry("progress", sinty.VariantDouble(aggregateFraction()))
+    entry.AddEntry("progress-visible", sinty.VariantBool(active > 0))
+    if active > 0 { entry.AddEntry("label", sinty.VariantText(launcherLabel(active))) }
+    const update = sinty.VariantTuple2(sinty.VariantText("application://dev.sinty.files.desktop"), entry.End())
+    bus.Emit("/com/canonical/Unity/LauncherEntry", "com.canonical.Unity.LauncherEntry", "Update", update)
+}
+
+fn setWaiting(id i32, waiting bool) void {
+    changeOp(id, fn(&op FileOp) void capture(waiting) { op.Waiting = waiting })
+    opsChanged()
+}
+
+fn askConflict(id i32, request ConflictRequest, $reply sinty.WorkerAnswer<ConflictReply>) void {
+    const handler = opsBook.Edit(fn(&s opsState) Option<fn(ConflictRequest, fn(ConflictReply) void) void> {
+        replace s.conflict with .None
+    }) else {
+        reply.Give(ConflictReply { Choice = .Skip ApplyAll = false NewName = "" })
+        return
+    }
+    setWaiting(id, true)
+    handler(request, fn(answer ConflictReply) void capture($reply, id) {
+        setWaiting(id, false)
+        reply.Give(ConflictReply { Choice = answer.Choice ApplyAll = answer.ApplyAll NewName = text.Copy(answer.NewName) })
+    })
+    onConflict($handler)
+}
+
+fn askPassword(id i32, archive String, retry bool, $reply sinty.WorkerAnswer<Option<String>>) void {
+    const handler = opsBook.Edit(fn(&s opsState) Option<fn(String, bool, fn(Option<String>) void) void> {
+        replace s.password with .None
+    }) else {
+        reply.Give(.None)
+        return
+    }
+    setWaiting(id, true)
+    handler(archive, retry, fn(word Option<String>) void capture($reply, id) {
+        setWaiting(id, false)
+        match word {
+            Some(found): reply.Give(.Some(text.Copy(found)))
+            None: reply.Give(.None)
+        }
+    })
+    onPasswordNeeded($handler)
+}
+
+/// One operation on its worker thread.
+struct opRun {
+    id i32
+    stop concurrent.Cancellation
+    dispatcher sit.UiDispatcher
+    tally opTally
+    filePolicy Option<ConflictChoice>
+    folderPolicy Option<ConflictChoice>
+    last i64
+
+    fn stopped(self) bool { self.stop.IsRequested() }
+
+    fn report(self) fn(i64, i64) void {
+        const dispatcher = self.dispatcher.Clone()
+        const id = self.id
+        const base = self.tally.Clone()
+        const clock = sinty.NewSharedCounter(0)
+        fn(done i64, total i64) void capture($dispatcher, id, $base, $clock) {
+            discard total
+            const tick = i32.From(gio.GetMonotonicTime() / 100000 % 1000000) else { 0 }
+            if clock.Get() == tick return
+            clock.Set(tick)
+            var tally = base.Clone()
+            tally.doneBytes += done
+            postTally(dispatcher, id, $tally)
+        }
+    }
+
+    fn tell(&self) void {
+        const now = gio.GetMonotonicTime()
+        if now - self.last < 50000 return
+        self.last = now
+        postTally(self.dispatcher, self.id, self.tally.Clone())
+    }
+
+    fn policyFor(self, folders bool) Option<ConflictChoice> { if folders { self.folderPolicy } else { self.filePolicy } }
+
+    fn ask(&self, $request ConflictRequest) ConflictReply {
+        const folders = request.BothFolders()
+        match self.policyFor(folders) {
+            Some(choice): {
+                const settled = if choice == .Merge && !folders { ConflictChoice.Replace } else { choice }
+                return ConflictReply { Choice = settled ApplyAll = false NewName = "" }
+            }
+            None: {}
+        }
+        postTally(self.dispatcher, self.id, self.tally.Clone())
+        const id = self.id
+        const answer = sinty.AskFromWorker<ConflictReply>(
+            self.dispatcher,
+            fn(reply sinty.WorkerAnswer<ConflictReply>) void capture($request, id) { askConflict(id, request, reply.Clone()) }
+        ) else { return ConflictReply { Choice = .Skip ApplyAll = false NewName = "" } }
+        if answer.ApplyAll && answer.Choice != .Cancel {
+            if folders { self.folderPolicy = .Some(answer.Choice) } else { self.filePolicy = .Some(answer.Choice) }
+        }
+        answer
+    }
+
+    fn transferAll(&self, sources texts.List, folder String, isMove bool) Result<void, gio.GioError> {
+        var index = 0
+        while index < sources.Len() && !self.stopped() {
+            const report = sizeOfTree(sources.At(index), self.stop)
+            self.tally.totalBytes += report.Bytes
+            self.tally.totalFiles += report.Files
+            index += 1
+        }
+        self.tell()
+        index = 0
+        while index < sources.Len() && !self.stopped() {
+            const source = sources.At(index)
+            self.transfer(source, gio.BuildFilename(folder, gio.PathBasename(source)), isMove) else problem { return .Err(problem) }
+            index += 1
+        }
+        if self.stopped() return .Err(ioProblem(gio.IoErrorCancelled(), "Operation was cancelled"))
+        .Ok
+    }
+
+    fn trashAll(&self, sources texts.List) Result<void, gio.GioError> {
+        var index = 0
+        while index < sources.Len() && !self.stopped() {
+            match gio.FileTrash(sources.At(index)) {
+                Ok: {}
+                Err(problem): { self.tally.lastError = text.Copy(problem.Message) }
+            }
+            self.tally.doneFiles += 1
+            self.tell()
+            index += 1
+        }
+        .Ok
+    }
+
+    fn removeExisting(self, target String) Result<void, gio.GioError> {
+        if self.stopped() return .Err(ioProblem(gio.IoErrorCancelled(), "Operation was cancelled"))
+        match gio.FileTrash(target) {
+            Ok: { return .Ok }
+            Err(_): {}
+        }
+        deleteTree(target, self.stop)
+    }
+
+    fn skip(&self, source String) void {
+        const report = sizeOfTree(source, self.stop)
+        self.tally.doneBytes += report.Bytes
+        self.tally.doneFiles += report.Files
+        self.tally.skipped += 1
+        self.tell()
+    }
+
+    fn transfer(&self, source String, wanted String, isMove bool) Result<void, gio.GioError> {
+        if self.stopped() return .Ok
+        const info = readDetails(source) else {
+            const errno = gio.CurrentErrno()
+            return .Err(ioProblem(gio.IoErrorCodeFromErrno(errno), "Error when getting information for file “" + source +
+                "”: " + gio.ErrorStringForErrno(errno)))
+        }
+        var target = text.Copy(wanted)
+        var merging = false
+        if info.IsDir && text.StartsWith(target, source + "/") {
+            return .Err(ioProblem(gio.IoErrorInvalidArgument(), tr("Can't copy a folder into itself.")))
+        }
+        if source == target {
+            if isMove return .Ok
+            target = uniqueSiblingName(target)
+        } else {
+            match readDetails(target) {
+                Some(existing): {
+                    const suggested = gio.PathBasename(uniqueSiblingName(target))
+                    const reply = self.ask(ConflictRequest {
+                        Kind = .Transfer IsMove = isMove Source = text.Copy(source) Target = text.Copy(target)
+                        SourceInfo = info.Clone() TargetInfo = existing.Clone() SuggestedName = text.Copy(suggested)
+                    })
+                    match reply.Choice {
+                        Cancel: { return .Err(ioProblem(gio.IoErrorCancelled(), "Operation was cancelled")) }
+                        Skip: {
+                            self.skip(source)
+                            return .Ok
+                        }
+                        KeepBoth: {
+                            const typed = texts.Trim(reply.NewName)
+                            const name = if typed != "" { typed } else { suggested }
+                            target = gio.BuildFilename(gio.PathDirname(target), name)
+                            if gio.FileTest(target, gio.FileTestExists()) { target = uniqueSiblingName(target) }
+                        }
+                        Merge: {
+                            if info.IsDir && existing.IsDir {
+                                merging = true
+                            } else {
+                                self.removeExisting(target) else problem { return .Err(problem) }
+                            }
+                        }
+                        Replace: { self.removeExisting(target) else problem { return .Err(problem) } }
+                    }
+                }
+                None: {}
+            }
+        }
+        if isMove && !merging {
+            match gio.FileMove(source, target, gio.FileCopyFlagsNone(), self.stop, self.report()) {
+                Ok: {
+                    self.tally.doneBytes += info.Size
+                    self.tally.doneFiles += 1
+                    self.tell()
+                    return .Ok
+                }
+                Err(problem): {
+                    const code = problem.Code
+                    const copies = code == 25 || code == gio.IoErrorNotSupported() || code == gio.IoErrorExists()
+                    if !copies { return .Err(problem) }
+                }
+            }
+        }
+        if info.IsDir return self.transferFolder(source, target, isMove)
+        gio.FileCopyWatched(source, target, gio.FileCopyFlagsNone(), self.stop, self.report()) else problem { return .Err(problem) }
+        self.tally.doneBytes += info.Size
+        self.tally.doneFiles += 1
+        if isMove && gio.Unlink(source) != 0 {
+            gio.Warning("singularity-files", "FileOpsManager rm: " + gio.ErrorStringForErrno(gio.CurrentErrno()))
+        }
+        self.tell()
+        .Ok
+    }
+
+    fn transferFolder(&self, source String, target String, isMove bool) Result<void, gio.GioError> {
+        match makeFolder(target) {
+            Ok: {}
+            Err(problem): { if problem.Code != gio.IoErrorExists() { return .Err(problem) } }
+        }
+        const names = folderNames(source) else {
+            const errno = gio.CurrentErrno()
+            return .Err(ioProblem(gio.IoErrorCodeFromErrno(errno), "Error opening directory '" + source + "': " +
+                gio.ErrorStringForErrno(errno)))
+        }
+        var index = 0
+        while index < names.Len() && !self.stopped() {
+            const name = names.At(index)
+            self.transfer(gio.BuildFilename(source, name), gio.BuildFilename(target, name), isMove) else problem { return .Err(problem) }
+            index += 1
+        }
+        if isMove && !self.stopped() {
+            if gio.Rmdir(source) != 0 {
+                gio.Warning("singularity-files", "FileOpsManager rmdir: " + gio.ErrorStringForErrno(gio.CurrentErrno()))
+            }
+        }
+        self.tally.doneFiles += 1
+        self.tell()
+        .Ok
+    }
+
+    fn extract(&self, job ExtractJob) Result<void, gio.GioError> {
+        var extractor = newArchiveExtractor(job.ArchivePath, job.DestDir)
+        extractor.ReadOnly = job.ReadOnly
+        extractor.UseTrash = job.UseTrash
+        extractor.Stop = .Some(self.stop.Clone())
+        const link = opLink {
+            id = self.id dispatcher = self.dispatcher.Clone() filePolicy = sinty.NewSharedCounter(-1) folderPolicy = sinty.NewSharedCounter(-1)
+        }
+        const questions = link.clone()
+        extractor.SetResolver(fn(entry ArchiveEntryInfo, target String) ExtractAnswer capture($questions) {
+            questions.resolve(entry, target)
+        })
+        const words = link.clone()
+        const archive = gio.PathBasename(job.ArchivePath)
+        extractor.SetPasswordProvider(fn(retry bool) Option<String> capture($words, $archive) { words.password(archive, retry) })
+        extractor.SetProgress(link.progress())
+        const outcome = extractor.Run()
+        self.tally.doneBytes = extractor.DoneBytes
+        self.tally.totalBytes = if extractor.TotalBytes > 1 { extractor.TotalBytes } else { 1 }
+        self.tally.skipped = extractor.Skipped
+        self.tally.rejected = extractor.Rejected
+        self.tally.result = text.Copy(extractor.ResultPath)
+        archiveOutcome(outcome)
+    }
+
+    fn create(&self, job CreateJob) Result<void, gio.GioError> {
+        var creator = newArchiveCreator(job.Sources.Copy(), job.OutputPath)
+        creator.Kind = job.Kind
+        creator.Level = job.Level
+        creator.Password = text.Copy(job.Password)
+        creator.VolumeSize = job.VolumeSize
+        creator.Stop = .Some(self.stop.Clone())
+        const link = opLink {
+            id = self.id dispatcher = self.dispatcher.Clone() filePolicy = sinty.NewSharedCounter(-1) folderPolicy = sinty.NewSharedCounter(-1)
+        }
+        creator.SetProgress(link.progress())
+        const outcome = creator.Run()
+        self.tally.doneBytes = creator.DoneBytes
+        self.tally.totalBytes = if creator.TotalBytes > 1 { creator.TotalBytes } else { 1 }
+        self.tally.outputs = creator.Outputs.Len()
+        self.tally.result = if creator.Outputs.Len() > 0 { creator.Outputs.At(0) } else { text.Copy(job.OutputPath) }
+        archiveOutcome(outcome)
+    }
+}
+
+fn archiveOutcome(outcome Result<void, ArchiveError>) Result<void, gio.GioError> {
+    match outcome {
+        Ok: .Ok
+        Err(problem): {
+            const message = archiveErrorText(problem)
+            match problem {
+                Cancelled(_): .Err(ioProblem(gio.IoErrorCancelled(), message))
+                _: .Err(ioProblem(gio.IoErrorFailed(), message))
+            }
+        }
+    }
+}
+
+fn postTally(dispatcher sit.UiDispatcher, id i32, $tally opTally) void {
+    dispatcher.Post(fn() void capture(id, $tally) {
+        applyTally(id, tally)
+        scheduleEmit()
+        opsChanged()
+    })
+}
+
+fn choiceCode(choice ConflictChoice) i32 {
+    match choice {
+        Replace: 0
+        KeepBoth: 1
+        Skip: 2
+        Merge: 3
+        Cancel: 4
+    }
+}
+
+fn choiceOf(code i32) ConflictChoice {
+    if code == 0 return .Replace
+    if code == 1 return .KeepBoth
+    if code == 3 return .Merge
+    if code == 4 return .Cancel
+    .Skip
+}
+
+/// What the callbacks of an archive need to reach the window.
+struct opLink {
+    id i32
+    dispatcher sit.UiDispatcher
+    filePolicy sinty.SharedCounter
+    folderPolicy sinty.SharedCounter
+
+    fn clone(self) opLink {
+        opLink {
+            id = self.id dispatcher = self.dispatcher.Clone() filePolicy = self.filePolicy.Clone() folderPolicy = self.folderPolicy.Clone()
+        }
+    }
+
+    fn progress(self) fn(i64, i64) void {
+        const dispatcher = self.dispatcher.Clone()
+        const id = self.id
+        const clock = sinty.NewSharedCounter(0)
+        fn(done i64, total i64) void capture($dispatcher, id, $clock) {
+            const tick = i32.From(gio.GetMonotonicTime() / 100000 % 1000000) else { 0 }
+            if clock.Get() == tick return
+            clock.Set(tick)
+            var tally = newTally()
+            tally.doneBytes = done
+            tally.totalBytes = if total > 1 { total } else { 1 }
+            postTally(dispatcher, id, $tally)
+        }
+    }
+
+    fn resolve(self, entry ArchiveEntryInfo, target String) ExtractAnswer {
+        const existing = readDetails(target) else { unknownDetails(target) }
+        const source = archivedDetails(entry)
+        const folders = source.IsDir && existing.IsDir
+        const policy = if folders { self.folderPolicy.Get() } else { self.filePolicy.Get() }
+        if policy >= 0 return ExtractAnswer { Choice = extractChoice(choiceOf(policy)) NewName = "" }
+        const request = ConflictRequest {
+            Kind = .Extract IsMove = false Source = "/nonexistent-archive-entry/" + entry.Path Target = text.Copy(target)
+            SourceInfo = source TargetInfo = existing SuggestedName = gio.PathBasename(uniqueSiblingName(target))
+        }
+        const id = self.id
+        const answer = sinty.AskFromWorker<ConflictReply>(
+            self.dispatcher,
+            fn(reply sinty.WorkerAnswer<ConflictReply>) void capture($request, id) { askConflict(id, request, reply.Clone()) }
+        ) else { return ExtractAnswer { Choice = .Skip NewName = "" } }
+        if answer.ApplyAll && answer.Choice != .Cancel {
+            if folders { self.folderPolicy.Set(choiceCode(answer.Choice)) } else { self.filePolicy.Set(choiceCode(answer.Choice)) }
+        }
+        ExtractAnswer { Choice = extractChoice(answer.Choice) NewName = text.Copy(answer.NewName) }
+    }
+
+    fn password(self, archive String, retry bool) Option<String> {
+        const id = self.id
+        const name = text.Copy(archive)
+        const answer = sinty.AskFromWorker<Option<String>>(
+            self.dispatcher,
+            fn(reply sinty.WorkerAnswer<Option<String>>) void capture($name, retry, id) { askPassword(id, name, retry, reply.Clone()) }
+        ) else { return .None }
+        answer
+    }
+}
+
+fn extractChoice(choice ConflictChoice) ExtractChoice {
+    match choice {
+        Replace: .Replace
+        Merge: .Replace
+        KeepBoth: .KeepBoth
+        Cancel: .Cancel
+        Skip: .Skip
+    }
+}
+
+/// The bytes and the files in a tree.
+struct SizeReport {
+    Bytes i64
+    Files i32
+}
+
+fn sizeOfTree(path String, stop concurrent.Cancellation) SizeReport {
+    const info = gio.Lstat(path) else { return SizeReport { Bytes = 0 Files = 0 } }
+    if !modeIsDir(info.Mode) return SizeReport { Bytes = signedSize(info.Size) Files = 1 }
+    var total = SizeReport { Bytes = 0 Files = 1 }
+    const names = folderNames(path) else { return total }
+    var index = 0
+    while index < names.Len() && !stop.IsRequested() {
+        const inner = sizeOfTree(gio.BuildFilename(path, names.At(index)), stop)
+        total.Bytes += inner.Bytes
+        total.Files += inner.Files
+        index += 1
+    }
+    total
+}
+
+/// Deletes a file or a folder with what it holds, and stops at the first error.
+fn deleteTree(path String, stop concurrent.Cancellation) Result<void, gio.GioError> {
+    if stop.IsRequested() return .Err(ioProblem(gio.IoErrorCancelled(), "Operation was cancelled"))
+    const isFolder = isRealDir(path)
+    if isFolder {
+        match folderNames(path) {
+            Some(names): {
+                var index = 0
+                while index < names.Len() {
+                    deleteTree(gio.BuildFilename(path, names.At(index)), stop) else problem { return .Err(problem) }
+                    index += 1
+                }
+            }
+            None: {}
+        }
+    }
+    const status = if isFolder { gio.Rmdir(path) } else { gio.Unlink(path) }
+    if status == 0 return .Ok
+    const errno = gio.CurrentErrno()
+    .Err(ioProblem(gio.IoErrorCodeFromErrno(errno), "Error removing file " + path + ": " + gio.ErrorStringForErrno(errno)))
+}
+
+/// Splits the number that a stem like "Photo (3)" ends with; 0 when there is none.
+fn trailingNumber(stem String) i32 {
+    const size = text.ByteLen(stem)
+    if !endsWith(stem, ")") return 0
+    var at = size - 1
+    while at > 0 && texts.ByteAt(stem, at - 1) >= 48 && texts.ByteAt(stem, at - 1) <= 57 { at -= 1 }
+    if at == size - 1 || at < 2 || texts.Slice(stem, at - 2, at) != " (" return 0
+    const value = texts.ParseUnsigned(texts.Slice(stem, at, size - 1), 10, 31) else { return 0 }
+    const number = i32.From(value) else { return 0 }
+    number
+}
+
+/// Returns a free path beside another one; a number at the end of its name goes on counting.
+fn uniqueSiblingName(path String) String {
+    const folder = gio.PathDirname(path)
+    const name = gio.PathBasename(path)
+    const size = text.ByteLen(name)
+    const cut = stemCut(name)
+    var stem = texts.Slice(name, 0, cut)
+    const extension = texts.Slice(name, cut, size)
+    var number = 2
+    const ending = trailingNumber(stem)
+    const open = lastByte(stem, 40)
+    if endsWith(stem, ")") && open > 0 && (ending > 0 || endsWith(stem, "(0)")) {
+        const at = u64.From(open - 1) else { 0 }
+        stem = texts.Slice(stem, 0, at)
+        number = ending + 1
+    }
+    while true {
+        const candidate = gio.BuildFilename(folder, stem + " (" + format.I32(number) + ")" + extension)
+        if !gio.FileTest(candidate, gio.FileTestExists()) return candidate
+        number += 1
+    }
+    text.Copy(path)
+}

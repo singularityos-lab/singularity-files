@@ -1,0 +1,92 @@
+package main
+
+import sinty
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.text
+import texts
+
+fn isCloudPath(path String) bool { services.CloudMountsDefault().ForPath(path).IsSome() }
+
+/// Tells whether every file is inside a mounted online drive.
+fn cloudCovers(files texts.List) bool {
+    if files.Len() == 0 { return false }
+    var index = 0
+    while index < files.Len() {
+        const path = files.At(index)
+        if isAddress(path) || !isCloudPath(path) { return false }
+        index += 1
+    }
+    true
+}
+
+fn appendOfflineItem(menu sinty.ContextMenu, files texts.List) void {
+    if !cloudCovers(files) { return }
+    var kept = true
+    var index = 0
+    while index < files.Len() {
+        kept = kept && services.IsKeptOffline(files.At(index))
+        index += 1
+    }
+    const paths = files.Copy()
+    const label = if kept { tr("Don't Keep Offline") } else { tr("Keep Offline") }
+    menu.AddItem(label, if kept { "edit-clear-symbolic" } else { "folder-download-symbolic" }, fn() void capture($paths, kept) {
+        services.CloudMountsDefault().SetKeepOffline(paths, !kept, fn(problem String) void {
+            if problem != "" { sit.Warning("singularity-files", "keep offline: " + problem) }
+        })
+    })
+}
+
+/// Asks before files of an online drive are deleted, which cannot be undone.
+fn confirmCloudDelete(files texts.List, $done fn() void) void {
+    const ui = shownUi() else { return }
+    if files.Len() == 0 { return }
+    const account = match services.CloudMountsDefault().ForPath(files.At(0)) {
+        Some(drive): text.Copy(drive.Name)
+        None: tr("Online Account")
+    }
+    const single = files.Len() == 1
+    const title = if single {
+        gio.StrdupPrintf(tr("Delete %s?"), [gio.PrintfS(gio.PathBasename(files.At(0)))])
+    } else {
+        gio.StrdupPrintf(trN("Delete %d Item?", "Delete %d Items?", files.Len()), [gio.PrintfD(i64.From(files.Len()))])
+    }
+    const pattern = if single { tr("Deletes it from %s permanently.") } else { tr("Deletes them from %s permanently.") }
+    const dialog = sinty.NewApplicationConfirmDialog(
+        ui.Host.Application.Native, title, "", gio.StrdupPrintf(pattern, [gio.PrintfS(account)]), tr("Delete"), .Destructive
+    )
+    dialog.Dialog.Window.SetTransientFor(ui.Window.Window)
+    const targets = files.Copy()
+    const finished = sinty.NewCallback<bool>(fn(deleted bool) void capture($done) { if deleted { done() } })
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture($targets, $finished) {
+        if response != .Primary { return }
+        const paths = targets.Copy()
+        const heard = finished.Clone()
+        discard sinty.RunWithResult<texts.List>(fn() texts.List capture($paths) { deleteCloudFiles(paths) },
+            fn(problems texts.List) void capture($heard) {
+                var index = 0
+                while index < problems.Len() {
+                    sit.Warning("singularity-files", problems.At(index))
+                    index += 1
+                }
+                heard.Call(true)
+            })
+    })
+    dialog.Present()
+}
+
+fn deleteCloudFiles(paths texts.List) texts.List {
+    var problems = texts.NewList()
+    const source = concurrent.NewCancellationSource()
+    var index = 0
+    while index < paths.Len() {
+        match deleteTree(paths.At(index), source.Token()) {
+            Ok(_): {}
+            Err(problem): problems.Append("delete " + paths.At(index) + ": " + problem.Message)
+        }
+        index += 1
+    }
+    problems
+}

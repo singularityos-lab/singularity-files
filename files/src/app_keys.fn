@@ -1,0 +1,235 @@
+package main
+
+import sinty
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+fn typedInEntry(value u32) bool {
+    const window = nativeWindow() else { return false }
+    const focus = window.GetFocus() else { return false }
+    if !focus.AsEditable().IsSome() return false
+    value == sit.Keyspace() || sit.KeyvalToUnicode(value) > 32
+}
+
+fn searchOpen(ui FilesUi) bool { ui.PathStack.GetVisibleChildName() == "search" }
+
+fn stopSearching() void {
+    clearSearch()
+    refreshFolder()
+}
+
+fn closePicker() void {
+    const ui = shownUi() else { return }
+    ui.Window.Window.Close()
+    if isPortal() { ui.Host.Quit() }
+}
+
+/// Handles a key of the window; true tells that it was used.
+fn onKeyPressed(value u32, modifiers u32) bool {
+    const ui = shownUi() else { return false }
+    if cloudActive() return false
+    const ctrl = (modifiers & sit.ModifierTypeControlMask()) != 0
+    const shift = (modifiers & sit.ModifierTypeShiftMask()) != 0
+    if !ctrl && value == sit.KeyF5() && currentFolder() != "" {
+        if !refreshColumns() { refreshFolder() }
+        return true
+    }
+    if !ctrl && typedInEntry(value) return false
+    if value == sit.KeyEscape() {
+        const used = pressEscape(ui)
+        if used return true
+    }
+    if pickerActive() && !ctrl && (value == sit.KeyReturn() || value == sit.KeyKP_Enter()) {
+        submitPicker()
+        return true
+    }
+    if ctrl { return pressControl(value, shift) }
+    pressPlain(ui, value)
+}
+
+fn pressEscape(ui FilesUi) bool {
+    if searchOpen(ui) {
+        stopSearching()
+        return true
+    }
+    if pickerActive() {
+        closePicker()
+        return true
+    }
+    if !clipboardIsCut() return false
+    keepClipboard(texts.NewList(), false)
+    updateMenuActions()
+    refreshFolder()
+    true
+}
+
+fn pressControl(value u32, shift bool) bool {
+    if value == sit.Keyp() {
+        openLocationEntry()
+        return true
+    }
+    if value == sit.Keya() {
+        selectAllFiles()
+        return true
+    }
+    if value == sit.Keyc() {
+        copySelected(false)
+        return true
+    }
+    if value == sit.Keyx() || value == sit.Keyk() {
+        copySelected(true)
+        return true
+    }
+    if value == sit.Keyv() {
+        pasteFiles()
+        return true
+    }
+    if value == sit.Keyasciitilde() && showHomeEntry() return true
+    if !shift && value == sit.Keyn() {
+        openNewWindow()
+        return true
+    }
+    if shift && (value == sit.Keyn() || value == sit.KeyN()) {
+        showNewFolderDialog()
+        return true
+    }
+    if value == sit.Keyh() {
+        toggleHidden()
+        return true
+    }
+    if shift && value == sit.KeyV() {
+        cycleView()
+        return true
+    }
+    if value == sit.Keyplus() || value == sit.Keyequal() || value == sit.KeyKP_Add() {
+        zoomIn()
+        return true
+    }
+    if value == sit.Keyminus() || value == sit.KeyKP_Subtract() {
+        zoomOut()
+        return true
+    }
+    if value == sit.Key0() || value == sit.KeyKP_0() {
+        zoomReset()
+        return true
+    }
+    false
+}
+
+fn pressPlain(ui FilesUi, value u32) bool {
+    if value == sit.KeyDelete() || value == sit.KeyKP_Delete() {
+        trashSelected()
+        return true
+    }
+    const bar = ui.PathStack.GetVisibleChildName() == "bar"
+    if value == sit.Keyslash() {
+        if !bar return false
+        const folder = currentFolder()
+        if folder != "" { ui.PathEntry.SetText(currentPath()) }
+        focusPathEntry(ui)
+        return true
+    }
+    if value == sit.Keyasciitilde() && showHomeEntry() return true
+    if bar && viewHasFocus(ui) {
+        const letter = sit.KeyvalToUnicode(value)
+        if letter > 32 && letter != 127 {
+            startTyping(ui, letter)
+            return true
+        }
+    }
+    if value == sit.KeyF2() { return renameSelected() }
+    if value == sit.Keyspace() {
+        const selected = selectedLocations()
+        if selected.Len() > 0 { triggerPreview(selected.At(0)) }
+        return true
+    }
+    false
+}
+
+fn focusPathEntry(ui FilesUi) void {
+    ui.PathStack.SetVisibleChildName("entry")
+    discard ui.PathEntry.GrabFocus()
+    ui.PathEntry.SetPosition(-1)
+    updatePathCompletions()
+}
+
+fn showHomeEntry() bool {
+    const ui = shownUi() else { return false }
+    if ui.PathStack.GetVisibleChildName() != "bar" return false
+    ui.PathEntry.SetText(gio.HomeDirectory() + "/")
+    focusPathEntry(ui)
+    true
+}
+
+/// A letter typed on the files selects as it is typed or starts a search.
+fn startTyping(ui FilesUi, letter u32) void {
+    if prefs().GetString("typing-in-folder") == "select" {
+        typeAhead(ui, letter)
+        return
+    }
+    const typed = texts.FromCode(u64.From(letter))
+    setCurrentSearch(typed)
+    ui.SearchEntry.SetText(typed)
+    ui.PathStack.SetVisibleChildName("search")
+    discard ui.SearchEntry.GrabFocus()
+    ui.SearchEntry.SetPosition(-1)
+    refreshFolder()
+}
+
+fn typeAhead(ui FilesUi, letter u32) void {
+    const added = texts.FromCode(u64.From(letter))
+    const timer = state.Edit(fn(&s filesState) u32 capture(added) {
+        s.typed = s.typed + added
+        s.typedTimer
+    })
+    if timer != 0 { discard sit.RemoveSource(timer) }
+    const source = sit.AddTimeout(0, 1000, fn() bool {
+        state.Edit(fn(&s filesState) void {
+            s.typed = ""
+            s.typedTimer = 0
+        })
+        false
+    })
+    const needle = state.Edit(fn(&s filesState) String capture(source) {
+        s.typedTimer = source
+        gio.Utf8Casefold(s.typed)
+    })
+    var inner i64 = -1
+    var first i64 = -1
+    const count = ui.Store.GetNItems()
+    var index u32 = 0
+    while index < count && first < 0 {
+        match itemAt(ui.Store, index) {
+            Some(item): {
+                const name = gio.Utf8Casefold(item.Name)
+                if text.StartsWith(name, needle) { first = i64.From(index) }
+                if inner < 0 && text.Contains(name, needle) { inner = i64.From(index) }
+            }
+            None: {}
+        }
+        index += 1
+    }
+    const wanted = if first >= 0 { first } else { inner }
+    const position = u32.From(wanted) else { return }
+    revealRow(ui, position)
+}
+
+/// Scrolls to a row, focuses it and selects it.
+fn revealRow(ui FilesUi, position u32) void {
+    const flags = sit.ListScrollFocus() | sit.ListScrollSelect()
+    if viewMode() == "grid" {
+        ui.Grid.ScrollTo(position, flags, sit.NewScrollInfo())
+        return
+    }
+    ui.Columns.ScrollTo(position, .None, flags, sit.NewScrollInfo())
+}
+
+fn viewHasFocus(ui FilesUi) bool {
+    const window = nativeWindow() else { return false }
+    const focus = window.GetFocus() else { return false }
+    holdsWidget(ui.Columns, focus) || holdsWidget(ui.Grid, focus) || holdsWidget(ui.Browser.Root, focus)
+}
+
+fn holdsWidget(root sit.Widget, child sit.Widget) bool { sinty.WidgetKey(root) == sinty.WidgetKey(child) || child.IsAncestor(root) }

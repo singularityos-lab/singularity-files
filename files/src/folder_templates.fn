@@ -1,0 +1,506 @@
+package main
+
+import sinty.collections as col
+import sit.gio as gio
+import std.bytes
+import std.format
+import std.fs
+import std.json
+import std.text
+import texts
+
+/// What the check of a name found.
+enum NameState {
+    Ok
+    Hidden
+    Empty
+    Slash
+    ControlChars
+    Reserved
+    TooLong
+    ExistsFolder
+    ExistsFile
+}
+
+methods NameState {
+    fn Blocks(self) bool {
+        match self {
+            Ok: false
+            Hidden: false
+            _: true
+        }
+    }
+}
+
+/// What a name in a folder is.
+enum EntryKind {
+    Missing
+    Folder
+    Other
+}
+
+fn entryKindOf(path String) EntryKind {
+    const info = gio.Lstat(path) else { return .Missing }
+    if modeIsDir(info.Mode) { .Folder } else { .Other }
+}
+
+fn hasControl(value String) bool {
+    const size = text.ByteLen(value)
+    var index u64 = 0
+    while index < size {
+        const code = texts.ByteAt(value, index)
+        index += 1
+        if code < 32 || code == 127 return true
+        if code != 194 || index >= size continue
+        if texts.ByteAt(value, index) < 160 return true
+    }
+    false
+}
+
+/// Checks a name for a new entry; lookup tells what already has that name.
+fn checkName(raw String, lookup fn(String) EntryKind) NameState {
+    if text.Contains(raw, "/") return .Slash
+    const name = texts.Trim(raw)
+    if name == "" return .Empty
+    if hasControl(name) return .ControlChars
+    if name == "." || name == ".." return .Reserved
+    if text.ByteLen(name) > 255 return .TooLong
+    match lookup(name) {
+        Folder: { return .ExistsFolder }
+        Other: { return .ExistsFile }
+        Missing: {}
+    }
+    if text.StartsWith(name, ".") return .Hidden
+    .Ok
+}
+
+fn nameMessage(state NameState, raw String) String {
+    const name = texts.Trim(raw)
+    match state {
+        Hidden: tr("Names starting with a dot are hidden")
+        Empty: tr("Enter a name")
+        Slash: tr("Names cannot contain “/”")
+        ControlChars: tr("Names cannot contain line breaks or tabs")
+        Reserved: gio.StrdupPrintf(tr("“%s” is reserved by the system"), [gio.PrintfS(name)])
+        TooLong: tr("This name is too long")
+        ExistsFolder: gio.StrdupPrintf(tr("A folder named “%s” already exists here"), [gio.PrintfS(name)])
+        ExistsFile: gio.StrdupPrintf(tr("A file named “%s” already exists here"), [gio.PrintfS(name)])
+        Ok: ""
+    }
+}
+
+/// Returns the name, numbered when it is taken.
+fn uniqueName(name String, lookup fn(String) EntryKind) String { numberedName(name, "", lookup) }
+
+/// Returns the name of a file, numbered before its extension when it is taken.
+fn uniqueFileName(name String, lookup fn(String) EntryKind) String {
+    const size = text.ByteLen(name)
+    const dot = lastByte(name, 46)
+    if dot <= 0 return numberedName(name, "", lookup)
+    const cut = u64.From(dot) else { size }
+    numberedName(texts.Slice(name, 0, cut), texts.Slice(name, cut, size), lookup)
+}
+
+fn numberedName(stem String, extension String, lookup fn(String) EntryKind) String {
+    var candidate = stem + extension
+    var number = 2
+    while lookup(candidate) != .Missing {
+        candidate = stem + " " + format.I32(number) + extension
+        number += 1
+    }
+    candidate
+}
+
+fn charCount(value String) i32 {
+    var count = 0
+    var index u64 = 0
+    while index < text.ByteLen(value) {
+        const code = texts.ByteAt(value, index)
+        if code < 128 || code >= 192 { count += 1 }
+        index += 1
+    }
+    count
+}
+
+/// Counts the characters of a name before its extension.
+fn stemLength(name String, isFolder bool) i32 {
+    if isFolder return charCount(name)
+    const dot = lastByte(name, 46)
+    if dot <= 0 return charCount(name)
+    const lower = texts.Lower(name)
+    const cut = u64.From(dot) else { return charCount(name) }
+    const head = texts.Slice(lower, 0, cut)
+    if endsWith(head, ".tar") && cut > 4 { return charCount(texts.Slice(name, 0, cut - 4)) }
+    charCount(texts.Slice(name, 0, cut))
+}
+
+fn lookupIn(folder String, name String) EntryKind { entryKindOf(gio.BuildFilename(folder, name)) }
+
+struct TemplateEntry implements col.Cloner<TemplateEntry> {
+    Path String
+    IsDir bool
+    Content String
+
+    fn Clone(self) TemplateEntry {
+        TemplateEntry { Path = text.Copy(self.Path) IsDir = self.IsDir Content = text.Copy(self.Content) }
+    }
+}
+
+/// A starting point for a new folder; Source is the folder it copies, or "".
+struct FolderTemplate implements col.Cloner<FolderTemplate> {
+    Id String
+    Name String
+    Summary String
+    IconName String
+    FolderName String
+    Source String
+    Entries col.Vec<TemplateEntry>
+
+    fn IsEmpty(self) bool { self.Source == "" && self.Entries.Len() == 0 }
+
+    fn Clone(self) FolderTemplate {
+        var entries = col.NewVec<TemplateEntry>()
+        var index = 0
+        while index < self.Entries.Len() {
+            entries.Push(col.At(self.Entries, index))
+            index += 1
+        }
+        FolderTemplate {
+            Id = text.Copy(self.Id) Name = text.Copy(self.Name) Summary = text.Copy(self.Summary)
+            IconName = text.Copy(self.IconName) FolderName = text.Copy(self.FolderName) Source = text.Copy(self.Source)
+            Entries = $entries
+        }
+    }
+}
+
+/// A file a person keeps in the Templates folder.
+struct DocumentTemplate implements col.Cloner<DocumentTemplate> {
+    Name String
+    Path String
+    ContentType String
+
+    fn Clone(self) DocumentTemplate {
+        DocumentTemplate { Name = text.Copy(self.Name) Path = text.Copy(self.Path) ContentType = text.Copy(self.ContentType) }
+    }
+}
+
+fn expandTemplate(source String, name String, now gio.DateTime) String {
+    var expanded = texts.Replace(source, "{{name}}", name)
+    expanded = texts.Replace(expanded, "{{year}}", dateText(now, "%Y"))
+    texts.Replace(expanded, "{{date}}", dateText(now, "%Y-%m-%d"))
+}
+
+fn dateText(now gio.DateTime, pattern String) String {
+    const written = now.Format(pattern) else { return "" }
+    written
+}
+
+fn emptyTemplate() FolderTemplate {
+    FolderTemplate {
+        Id = "empty" Name = tr("Empty Folder") Summary = "" IconName = "folder" FolderName = "" Source = ""
+        Entries = col.NewVec<TemplateEntry>()
+    }
+}
+
+/// Tells whether a path of a template stays inside the new folder.
+fn safeRelative(path String) bool {
+    if path == "" || text.StartsWith(path, "/") return false
+    const parts = texts.Split(path, 47)
+    var index = 0
+    while index < parts.Len() {
+        const part = parts.At(index)
+        if part == "" || part == "." || part == ".." return false
+        index += 1
+    }
+    true
+}
+
+fn takeText(&object json.Object, key String, fallback String) String {
+    const value = object.Take(key) else { return text.Copy(fallback) }
+    match value {
+        Text(found): found
+        _: text.Copy(fallback)
+    }
+}
+
+fn takeArray(&object json.Object, key String) Option<own json.Array> {
+    const value = object.Take(key) else { return .None }
+    match value {
+        Array(found): .Some(found)
+        _: .None
+    }
+}
+
+/// Reads the templates that come with the application.
+fn parseTemplates(source String) Result<col.Vec<FolderTemplate>, String> {
+    var list = col.NewVec<FolderTemplate>()
+    const root = json.Parse(source) else { return .Err("the templates are not valid JSON") }
+    match root {
+        Object(found): {
+            var object = found
+            match takeArray(&object, "templates") {
+                Some(items): {
+                    var templates = items
+                    while true {
+                        const item = templates.PopFront() else { break }
+                        match item {
+                            Object(one): {
+                                var fields = one
+                                readTemplate(&fields, &list)
+                            }
+                            _: {}
+                        }
+                    }
+                }
+                None: {}
+            }
+        }
+        _: {}
+    }
+    .Ok(list)
+}
+
+fn readTemplate(&fields json.Object, &list col.Vec<FolderTemplate>) void {
+    const id = takeText(&fields, "id", "")
+    const name = takeText(&fields, "name", "")
+    if id == "" || name == "" return
+    const summary = takeText(&fields, "summary", "")
+    const icon = takeText(&fields, "icon", "folder")
+    const folder = takeText(&fields, "folder-name", "")
+    var entries = col.NewVec<TemplateEntry>()
+    match takeArray(&fields, "entries") {
+        Some(items): {
+            var rest = items
+            while true {
+                const item = rest.PopFront() else { break }
+                match item {
+                    Object(one): {
+                        var parts = one
+                        readTemplateEntry(&parts, &entries)
+                    }
+                    _: {}
+                }
+            }
+        }
+        None: {}
+    }
+    list.Push(FolderTemplate {
+        Id = id Name = tr(name) Summary = if summary == "" { "" } else { tr(summary) } IconName = icon
+        FolderName = if folder == "" { "" } else { tr(folder) } Source = "" Entries = $entries
+    })
+}
+
+fn readTemplateEntry(&parts json.Object, &entries col.Vec<TemplateEntry>) void {
+    const path = takeText(&parts, "path", "")
+    const isDir = endsWith(path, "/")
+    const clean = if isDir { texts.Slice(path, 0, text.ByteLen(path) - 1) } else { text.Copy(path) }
+    if !safeRelative(clean) return
+    const content = if isDir { "" } else { takeText(&parts, "content", "") }
+    entries.Push(TemplateEntry { Path = clean IsDir = isDir Content = content })
+}
+
+/// Finds the file with the templates that come with the application, or "".
+fn builtinTemplatesFile() String {
+    const personal = gio.BuildFilename3(gio.XdgUserDataDir(), "singularity-files", "folder-templates.json")
+    if gio.FileTest(personal, gio.FileTestExists()) return personal
+    var found = ""
+    gio.XdgSystemDataDirs().Each(fn(index i32, dir String) void capture(&found) {
+        discard index
+        if found != "" return
+        const path = gio.BuildFilename3(dir, "singularity-files", "folder-templates.json")
+        if gio.FileTest(path, gio.FileTestExists()) { found = path }
+    })
+    found
+}
+
+fn loadBuiltinTemplates() col.Vec<FolderTemplate> {
+    const path = builtinTemplatesFile()
+    if path == "" return col.NewVec<FolderTemplate>()
+    const source = gio.ReadTextFile(path, 16777216) else { return warnTemplates("cannot read " + path) }
+    match parseTemplates(source) {
+        Ok(list): list
+        Err(problem): warnTemplates(problem)
+    }
+}
+
+fn warnTemplates(problem String) col.Vec<FolderTemplate> {
+    gio.Warning("singularity-files", "Folder templates: " + problem)
+    col.NewVec<FolderTemplate>()
+}
+
+/// Returns the Templates folder of the person, or "" when it is the home folder itself.
+fn userTemplatesDir() String {
+    const home = gio.HomeDirectory()
+    var dir = match gio.GetUserSpecialDir(.Templates) {
+        Some(found): found
+        None: ""
+    }
+    if dir == "" { dir = gio.BuildFilename(home, "Templates") }
+    if gio.CanonicalizeFilename(dir, .None) == gio.CanonicalizeFilename(home, .None) return ""
+    dir
+}
+
+fn templateChildren(dir String, folders bool) texts.List {
+    var names = texts.NewList()
+    const found = folderNames(dir) else { return names }
+    var index = 0
+    while index < found.Len() {
+        const name = found.At(index)
+        index += 1
+        const path = gio.BuildFilename(dir, name)
+        if text.StartsWith(name, ".") || gio.FileIsHidden(path) continue
+        const info = gio.Stat(path) else { continue }
+        const wanted = if folders { modeIsDir(info.Mode) } else { modeIsRegular(info.Mode) }
+        if wanted { names.Append($name) }
+    }
+    collated(names)
+}
+
+/// Sorts names in the order of the language.
+fn collated(names texts.List) texts.List {
+    var sorted = texts.NewList()
+    var index = 0
+    while index < names.Len() {
+        sorted.Append(names.At(index))
+        var at = index
+        while at > 0 && gio.Utf8Collate(sorted.At(at - 1), sorted.At(at)) > 0 {
+            const lower = sorted.At(at - 1)
+            sorted.Set(at - 1, sorted.At(at))
+            sorted.Set(at, $lower)
+            at -= 1
+        }
+        index += 1
+    }
+    sorted
+}
+
+/// Lists the folders in the Templates folder, each with a line on what it holds.
+fn loadUserTemplates(dir String) col.Vec<FolderTemplate> {
+    var list = col.NewVec<FolderTemplate>()
+    if dir == "" return list
+    const names = templateChildren(dir, true)
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        const source = gio.BuildFilename(dir, name)
+        var inside = templateChildren(source, true)
+        const files = templateChildren(source, false)
+        var at = 0
+        while at < files.Len() {
+            inside.Append(files.At(at))
+            at += 1
+        }
+        list.Push(FolderTemplate {
+            Id = "user:" + name Name = text.Copy(name) Summary = templateSummary(inside) IconName = "folder-templates"
+            FolderName = text.Copy(name) Source = text.Copy(source) Entries = col.NewVec<TemplateEntry>()
+        })
+    }
+    list
+}
+
+fn templateSummary(inside texts.List) String {
+    const count = inside.Len()
+    if count == 0 return tr("Your empty template folder")
+    if count <= 3 return gio.StrdupPrintf(tr("Your template with %s"), [gio.PrintfS(texts.Join(inside, ", "))])
+    const rest = count - 2
+    const message = trN("Your template with %s and %d more", "Your template with %s and %d more", rest)
+    gio.StrdupPrintf(message, [gio.PrintfS(inside.At(0) + ", " + inside.At(1)), gio.PrintfD(i64.From(rest))])
+}
+
+/// Lists the files in the Templates folder.
+fn documentTemplates(dir String) col.Vec<DocumentTemplate> {
+    var list = col.NewVec<DocumentTemplate>()
+    if dir == "" return list
+    const names = templateChildren(dir, false)
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        const path = gio.BuildFilename(dir, name)
+        list.Push(DocumentTemplate { Name = text.Copy(name) Path = text.Copy(path) ContentType = contentTypeOf(path) })
+        index += 1
+    }
+    list
+}
+
+/// Tells the content type of a file.
+fn contentTypeOf(path String) String {
+    const info = gio.FileQueryContentInfo(path) else { return "application/octet-stream" }
+    text.Copy(info.Content)
+}
+
+fn ioProblem(code i32, message String) gio.GioError {
+    gio.GioError { Domain = .Io Code = code Message = text.Copy(message) }
+}
+
+/// Makes one folder.
+fn makeFolder(path String) Result<void, gio.GioError> {
+    if gio.Mkdir(path, 511) == 0 return .Ok
+    const errno = gio.CurrentErrno()
+    .Err(ioProblem(gio.IoErrorCodeFromErrno(errno), gio.ErrorStringForErrno(errno)))
+}
+
+/// Makes a folder and those above it; one that exists is fine.
+fn makeFolders(path String) Result<void, gio.GioError> {
+    if gio.MkdirWithParents(path, 511) == 0 return .Ok
+    const errno = gio.CurrentErrno()
+    .Err(ioProblem(gio.IoErrorCodeFromErrno(errno), gio.ErrorStringForErrno(errno)))
+}
+
+/// Creates a folder from a template.
+fn createFromTemplate(template FolderTemplate, target String, now gio.DateTime) Result<void, gio.GioError> {
+    makeFolder(target) else problem { return .Err(problem) }
+    if template.Source != "" return copyFolderContent(template.Source, target, true)
+    const name = gio.PathBasename(target)
+    var index = 0
+    while index < template.Entries.Len() {
+        const entry = col.At(template.Entries, index)
+        index += 1
+        const relative = expandTemplate(entry.Path, name, now)
+        if !safeRelative(relative) continue
+        const child = gio.BuildFilename(target, relative)
+        if entry.IsDir {
+            makeFolders(child) else problem { return .Err(problem) }
+            continue
+        }
+        makeFolders(gio.PathDirname(child)) else problem { return .Err(problem) }
+        const content = bytes.FromText(expandTemplate(entry.Content, name, now))
+        gio.FileSetContents(child, content) else problem { return .Err(problem) }
+    }
+    .Ok
+}
+
+/// Copies what a folder holds; without files only the folders are made.
+fn copyFolderContent(source String, target String, withFiles bool) Result<void, gio.GioError> {
+    const names = folderNames(source) else {
+        return .Err(ioProblem(gio.IoErrorNotFound(), gio.ErrorStringForErrno(gio.CurrentErrno())))
+    }
+    var index = 0
+    while index < names.Len() {
+        const from = gio.BuildFilename(source, names.At(index))
+        const to = gio.BuildFilename(target, names.At(index))
+        index += 1
+        if isRealDir(from) {
+            makeFolder(to) else problem { return .Err(problem) }
+            copyFolderContent(from, to, withFiles) else problem { return .Err(problem) }
+            continue
+        }
+        if withFiles { gio.FileCopy(from, to, gio.FileCopyFlagsNofollowSymlinks()) else problem { return .Err(problem) } }
+    }
+    .Ok
+}
+
+/// Keeps a folder as a template and returns where it is.
+fn saveTemplate(folder String, templates String, withFiles bool) Result<String, gio.GioError> {
+    if templates == folder || text.StartsWith(templates, folder + "/") {
+        return .Err(ioProblem(gio.IoErrorInvalidArgument(), tr("A folder containing Templates can't be a template")))
+    }
+    makeFolders(templates) else problem { return .Err(problem) }
+    const name = uniqueName(gio.PathBasename(folder), fn(candidate String) EntryKind capture(templates) {
+        lookupIn(templates, candidate)
+    })
+    const target = gio.BuildFilename(templates, name)
+    makeFolder(target) else problem { return .Err(problem) }
+    copyFolderContent(folder, target, withFiles) else problem { return .Err(problem) }
+    .Ok(target)
+}

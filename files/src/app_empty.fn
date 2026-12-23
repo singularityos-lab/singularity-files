@@ -1,0 +1,103 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+fn boolText(value bool) String { if value { "true" } else { "false" } }
+
+/// Shows the page of a folder without rows, or the rows.
+fn syncEmptyState() void {
+    const ui = shownUi() else { return }
+    const folder = currentFolder()
+    if ui.Store.GetNItems() > 0 || folder == "" {
+        showViewMode()
+        return
+    }
+    showEmptyState(emptyKindOf(folder))
+}
+
+fn emptyKindOf(folder String) String {
+    if text.StartsWith(folder, "trash://") { return "trash" }
+    if text.StartsWith(folder, "recent://") { return "recent" }
+    if currentSearch() != "" { "search" } else { "folder" }
+}
+
+fn showEmptyState(kind String) void {
+    const ui = shownUi() else { return }
+    const path = currentPath()
+    const atHome = kind == "folder" && path == gio.HomeDirectory()
+    const writable = kind == "folder" && path != "" && gio.Access(path, 2) == 0
+    const canPaste = writable && !pickerActive() && clipboardFiles().Len() > 0
+    const key = kind + ":" + boolText(writable) + ":" + boolText(atHome) + ":" + boolText(canPaste) + ":" + boolText(pickerActive())
+    const known = state.With(fn(s filesState) String { text.Copy(s.emptyKey) })
+    if key != known {
+        clearBox(ui.EmptyHolder)
+        if kind == "search" {
+            ui.EmptyHolder.Append(noMatchesPage())
+        } else {
+            ui.EmptyHolder.Append(emptyPage(kind, writable, atHome, canPaste))
+        }
+        state.Edit(fn(&s filesState) void capture(key) { s.emptyKey = text.Copy(key) })
+    }
+    ui.Views.SetVisibleChildName("empty")
+}
+
+fn noMatchesPage() sit.Box {
+    const page = sinty.NewStatusPage("system-search", tr("No Matches"), "")
+    page.Root.SetHexpand(true)
+    page.Root.SetVexpand(true)
+    const clear = sit.NewButtonWithLabel(tr("Clear Search"))
+    clear.SetHalign(.Center)
+    clear.AddCssClass("pill")
+    clear.AddCssClass("suggested-action")
+    discard clear.OnClicked(fn() void { stopSearching() })
+    page.SetChild(.Some(clear.AsWidget()))
+    page.Root
+}
+
+fn addPlaceAction(page sinty.WelcomePage, iconName String, title String, place String) void {
+    const target = text.Copy(place)
+    page.AddAction(iconName, title, "", fn() void capture($target) { goToPlace(target) })
+}
+
+fn emptyPage(kind String, writable bool, atHome bool, canPaste bool) sit.Box {
+    const icon = if kind == "trash" { "user-trash-empty" } else { if kind == "recent" { "document-open-recent" } else { "folder" } }
+    const title = if kind == "trash" {
+        tr("Trash Is Empty")
+    } else {
+        if kind == "recent" { tr("No Recent Files") } else { tr("This Folder Is Empty") }
+    }
+    const page = sinty.NewWelcomePage(icon, title, "")
+    page.SetSection(true)
+    page.Root.SetHexpand(true)
+    page.Root.SetVexpand(true)
+    if kind == "trash" {
+        addPlaceAction(page, "user-home", tr("Open Home"), "home")
+        addPlaceAction(page, "document-open-recent", tr("Recent Files"), "recent")
+        return page.Root
+    }
+    if kind == "recent" {
+        if specialPath(.Documents) != "" { addPlaceAction(page, "folder-documents", tr("Open Documents"), "documents") }
+        if specialPath(.Download) != "" { addPlaceAction(page, "folder-download", tr("Open Downloads"), "downloads") }
+        addPlaceAction(page, "user-home", tr("Open Home"), "home")
+        return page.Root
+    }
+    if writable {
+        const keys = sit.AcceleratorGetLabel(sit.Keyn(), sit.ModifierTypeControlMask() | sit.ModifierTypeShiftMask())
+        page.AddActionWithCaption("folder", tr("New Folder"), "", keys, fn() void { showNewFolderDialog() })
+    }
+    if canPaste {
+        const count = clipboardFiles().Len()
+        const keys = sit.AcceleratorGetLabel(sit.Keyv(), sit.ModifierTypeControlMask())
+        const amount = gio.StrdupPrintf(trN("%u item", "%u items", count), [gio.PrintfD(i64.From(count))])
+        page.AddActionWithCaption("edit-paste", tr("Paste"), amount, keys, fn() void { pasteFiles() })
+    }
+    if !pickerActive() { page.AddAction("dev.sinty.leafs", tr("Open Terminal Here"), "", fn() void { launchTerminal() }) }
+    if !atHome { addPlaceAction(page, "user-home", tr("Go Home"), "home") }
+    page.Root
+}

@@ -1,0 +1,358 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.text
+import texts
+
+struct columnState {
+    folders texts.List
+    monitors col.Vec<columnMonitor>
+    refresh u32
+    pickedKey u64
+}
+
+struct columnMonitor {
+    held Option<gio.FileMonitor>
+}
+
+@threadlocal
+var columns columnState = columnState { folders = texts.NewList() monitors = col.NewVec<columnMonitor>() refresh = 0 pickedKey = 0 }
+
+/// The rows that show a file: the item of each by the key of its widget.
+@threadlocal
+var rowItems col.Map<u64> = col.NewMap<u64>()
+
+fn mostColumns() i32 { 3 }
+
+fn columnCount() i32 {
+    columns.With(fn(s columnState) i32 { s.folders.Len() })
+}
+
+fn columnFolder(index i32) String {
+    columns.With(fn(s columnState) String capture(index) {
+        if index >= 0 && index < s.folders.Len() { s.folders.At(index) } else { "" }
+    })
+}
+
+/// Remembers which file a widget shows until the widget goes away.
+fn keepRowItem(widget sit.Widget, key u64) void {
+    const name = sinty.WidgetKey(widget)
+    const known = rowItems.Edit(fn(&rows col.Map<u64>) bool capture(name, key) {
+        const had = rows.Has(name)
+        rows.Set(name, key)
+        had
+    })
+    if known return
+    discard widget.OnDestroy(fn() void capture($name) { rowItems.Edit(fn(&rows col.Map<u64>) void capture(name) { discard rows.Remove(name) }) })
+}
+
+fn rowKey(widget sit.Widget) u64 {
+    const name = sinty.WidgetKey(widget)
+    rowItems.With(fn(rows col.Map<u64>) u64 capture(name) {
+        const key = col.Get(rows, name) else { return 0 }
+        key
+    })
+}
+
+fn rowItem(widget sit.Widget) Option<FileItem> {
+    const key = rowKey(widget)
+    if key == 0 return .None
+    itemOf(key)
+}
+
+/// Starts the columns again from one folder.
+fn restartColumns(location String) void {
+    const ui = shownUi() else { return }
+    dropColumns(0)
+    ui.Browser.Clear()
+    loadColumn(0, location)
+}
+
+/// Forgets the columns from an index on.
+fn dropColumns(from i32) void {
+    var stopped = col.NewVec<columnMonitor>()
+    columns.Edit(fn(&s columnState) void capture(&stopped, from) {
+        while s.monitors.Len() > from {
+            match s.monitors.Pop() {
+                Some(monitor): stopped.Push($monitor)
+                None: { return }
+            }
+        }
+        while s.folders.Len() > from { s.folders = s.folders.WithoutAt(s.folders.Len() - 1) }
+    })
+    stopped.Each(fn(index i32, monitor columnMonitor) void {
+        discard index
+        cancelMonitor(monitor.held)
+    })
+}
+
+fn cancelMonitor(monitor Option<gio.FileMonitor>) void {
+    match monitor {
+        Some(found): found.Cancel()
+        None: {}
+    }
+}
+
+fn syncColumnViewport() void {
+    const ui = shownUi() else { return }
+    const count = columnCount()
+    const start = if count > mostColumns() { count - mostColumns() } else { 0 }
+    ui.Browser.SetViewport(start, mostColumns())
+    discard sit.AddIdle(200, fn() bool capture(ui) {
+        const scroll = ui.Browser.Hadjustment()
+        scroll.SetValue(scroll.GetUpper() - scroll.GetPageSize())
+        false
+    })
+}
+
+fn loadColumn(index i32, location String) void {
+    const ui = shownUi() else { return }
+    ui.Browser.PopTo(index - 1)
+    dropColumns(index)
+    const pane = ui.Browser.PushPane(240)
+    var pending Option<columnMonitor> = .Some(columnMonitor { held = watchColumn(location) })
+    columns.Edit(fn(&s columnState) void capture(&pending, location) {
+        s.folders.Append(text.Copy(location))
+        const monitor = replace pending with .None else { return }
+        s.monitors.Push($monitor)
+    })
+    syncColumnViewport()
+    fillColumn(index, location, pane)
+}
+
+/// Closes the columns to the right of one and shows its folder as the current one.
+fn trimColumns(index i32) void {
+    const ui = shownUi() else { return }
+    if columnCount() <= index + 1 return
+    ui.Browser.PopTo(index)
+    dropColumns(index + 1)
+    syncColumnViewport()
+    setCurrentFolder(columnFolder(index))
+    updateMenuActions()
+    updatePathBar(currentFolder())
+}
+
+fn watchColumn(location String) Option<gio.FileMonitor> {
+    if isAddress(location) return .None
+    gio.MonitorPath(location, true, fn(path String, other String, event gio.FileEvent) void {
+        discard path
+        discard other
+        const ignored = match event {
+            Changed: true
+            PreUnmount: true
+            _: false
+        }
+        if ignored return
+        const waiting = columns.With(fn(s columnState) u32 { s.refresh })
+        if waiting != 0 { discard sit.RemoveSource(waiting) }
+        const source = sit.AddTimeout(0, 150, fn() bool {
+            columns.Edit(fn(&s columnState) void { s.refresh = 0 })
+            discard refreshColumns()
+            false
+        })
+        columns.Edit(fn(&s columnState) void capture(source) { s.refresh = source })
+    })
+}
+
+/// Reads every column again; false when the columns are not in front.
+fn refreshColumns() bool {
+    const ui = shownUi() else { return false }
+    if ui.Views.GetVisibleChildName() != "column" || columnCount() == 0 return false
+    const folders = columns.With(fn(s columnState) texts.List { s.folders.Copy() })
+    var index = 0
+    const count = columnCount()
+    while index < count {
+        const folder = folders.At(index)
+        if index > 0 && !locationExists(folder) break
+        loadColumn(index, folder)
+        index += 1
+    }
+    true
+}
+
+fn fillColumn(index i32, location String, pane sinty.ColumnBrowserPane) void {
+    if location == "recent://" {
+        showColumn(index, pane, listRecent())
+        return
+    }
+    if location == "smb://" {
+        listNetwork(fn(items col.Vec<FileItem>) void capture(index, pane) {
+            var all = col.NewVec<FileItem>()
+            all.Push(connectServerItem())
+            items.Each(fn(at i32, item FileItem) void capture(&all) {
+                discard at
+                all.Push(item.Clone())
+            })
+            showColumn(index, pane, all)
+        })
+        return
+    }
+    const request = ListingRequest {
+        Location = text.Copy(location) ShowHidden = prefs().GetBoolean("show-hidden") Method = "name" Ascending = true Search = ""
+        Shared = texts.NewList()
+    }
+    const place = text.Copy(location)
+    discard sinty.RunCancellable<Listing>(
+        concurrent.NewCancellationSource().Token(),
+        fn(stop concurrent.Cancellation) Listing capture($request) { listFolder(request, stop, fn(first col.Vec<FileItem>) void { discard first.Len() }) },
+        fn(listing Listing) void capture(index, pane, $place) {
+            if !listing.Readable {
+                sit.Warning("singularity-files", "Column pane load error: " + listing.Problem)
+                return
+            }
+            if columnFolder(index) != place return
+            showColumn(index, pane, listing.Items)
+        }
+    )
+}
+
+fn showColumn(index i32, pane sinty.ColumnBrowserPane, items col.Vec<FileItem>) void {
+    const parent = pane.Root.GetParent() else { return }
+    discard parent
+    var sorted = col.CloneVec<FileItem>(items)
+    sorted.Sort(fn(a FileItem, b FileItem) i32 { compareItems(a, b, "name", true) })
+    if sorted.IsEmpty() {
+        pane.SetEmpty("folder-symbolic", tr("Empty"), "")
+        return
+    }
+    pane.SetFilled()
+    const list = pane.ListBox()
+    const open = columnFolder(index + 1)
+    sorted.Each(fn(at i32, item FileItem) void capture(list, open) {
+        discard at
+        const row = columnRow(item)
+        if open != "" && item.Location == open {
+            discard sit.AddIdle(200, fn() bool capture(list, row) {
+                list.SelectRow(row)
+                false
+            })
+        }
+        list.Append(row)
+    })
+    list.SetActivateOnSingleClick(false)
+    discard list.OnRowSelected(fn(row sit.ListBoxRow) void capture(index) { columnSelected(index, row) })
+    discard list.OnRowActivated(fn(row sit.ListBoxRow) void capture(index) { columnActivated(index, row) })
+}
+
+fn columnRow(item FileItem) sit.ListBoxRow {
+    const row = sit.NewListBoxRow()
+    row.AddCssClass("col-browser-row")
+    const box = sit.NewBox(.Horizontal, 8)
+    box.SetMarginTop(4)
+    box.SetMarginBottom(4)
+    box.SetMarginStart(10)
+    box.SetMarginEnd(6)
+    const icon = sit.NewImageFromGicon(itemIcon(item))
+    icon.SetPixelSize(16)
+    const name = sit.NewLabel(item.Name)
+    name.SetHalign(.Start)
+    name.SetHexpand(true)
+    name.SetEllipsize(.End)
+    box.Append(icon)
+    box.Append(name)
+    if item.IsFolder {
+        const chevron = sit.NewImageFromIconName("go-next-symbolic")
+        chevron.SetPixelSize(12)
+        chevron.AddCssClass("dim-label")
+        chevron.SetValign(.Center)
+        box.Append(chevron)
+    }
+    row.SetChild(box)
+    const key = keepItem(item.Clone())
+    keepRowItem(row, key)
+    discard row.OnDestroy(fn() void capture(key) { dropItem(key) })
+    const menu = sit.NewGestureClick()
+    menu.SetButton(3)
+    discard menu.OnPressed(fn(count i32, x f64, y f64) void capture(row, key) {
+        discard count
+        const shown = itemOf(key) else { return }
+        showContextMenu(row, shown, x, y)
+    })
+    row.AddController(menu)
+    row
+}
+
+fn columnSelected(index i32, row sit.ListBoxRow) void {
+    const item = rowItem(row) else { return }
+    if pickerActive() { pickColumnItem(item.Key) }
+    if !item.IsFolder {
+        trimColumns(index)
+        return
+    }
+    if columnFolder(index + 1) == item.Location return
+    loadColumn(index + 1, item.Location)
+    setCurrentFolder(item.Location)
+    updateMenuActions()
+    updatePathBar(item.Location)
+}
+
+fn columnActivated(index i32, row sit.ListBoxRow) void {
+    const item = rowItem(row) else { return }
+    if pickerActive() {
+        if item.IsFolder {
+            loadColumn(index + 1, item.Location)
+            setCurrentFolder(item.Location)
+            updatePathBar(item.Location)
+        }
+        pickColumnItem(item.Key)
+        submitPicker()
+        return
+    }
+    if item.IsFolder {
+        if columnFolder(index + 1) != item.Location { loadColumn(index + 1, item.Location) }
+        setCurrentFolder(item.Location)
+        updateMenuActions()
+        updatePathBar(item.Location)
+        return
+    }
+    if isArchiveItem(item) {
+        openArchiveAsFolder(item)
+        return
+    }
+    launchFile(item.Location)
+}
+
+fn pickColumnItem(key u64) void {
+    const item = itemOf(key) else { return }
+    const kept = keepItem($item)
+    const old = columns.Edit(fn(&s columnState) u64 capture(kept) {
+        const before = s.pickedKey
+        s.pickedKey = kept
+        before
+    })
+    if old != 0 { dropItem(old) }
+}
+
+/// The row picked in the columns of a file chooser.
+fn pickedColumnItem() Option<FileItem> {
+    const key = columns.With(fn(s columnState) u64 { s.pickedKey })
+    if key == 0 return .None
+    itemOf(key)
+}
+
+/// The selected file of the rightmost column that has one.
+fn columnSelectedItem() Option<FileItem> {
+    if viewMode() != "column" return .None
+    const ui = shownUi() else { return .None }
+    var index = ui.Browser.PaneCount() - 1
+    while index >= 0 {
+        match ui.Browser.Pane(index) {
+            Some(pane): {
+                match pane.ListBox().GetSelectedRow() {
+                    Some(row): {
+                        const item = rowItem(row)
+                        if item.IsSome() return item
+                    }
+                    None: {}
+                }
+            }
+            None: {}
+        }
+        index -= 1
+    }
+    .None
+}

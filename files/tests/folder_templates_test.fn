@@ -1,0 +1,248 @@
+package main
+
+import sinty.collections as col
+import sit.gio as gio
+import std.bytes
+import std.fs
+import std.text
+import texts
+
+fn lookupSet(name String, dirs String, files String) EntryKind {
+    if texts.Split(dirs, 124).Contains(name) return .Folder
+    if texts.Split(files, 124).Contains(name) return .Other
+    .Missing
+}
+
+fn scratchFolder(prefix String) String {
+    const made = fs.CreateTempDirectory(".", prefix) else { panic("cannot create a folder") }
+    made
+}
+
+fn writeText(path String, content String) void {
+    makeFolders(gio.PathDirname(path)) else problem { panic(problem.Message) }
+    gio.FileSetContents(path, bytes.FromText(content)) else problem { panic(problem.Message) }
+}
+
+fn readText(path String) String {
+    const content = gio.ReadTextFile(path, 1048576) else { return "missing" }
+    content
+}
+
+fn localDate(year i32, month i32, day i32) gio.DateTime {
+    const date = gio.NewDateTimeLocal(year, month, day, 10, 0, 0.0) else { panic("bad date") }
+    date
+}
+
+fn builtinJson() String { readText("../data/folder-templates.json") }
+
+fn templateOf(id String) FolderTemplate {
+    const list = parseTemplates(builtinJson()) else problem { panic(problem) }
+    var index = 0
+    while index < list.Len() {
+        const template = col.At(list, index)
+        if template.Id == id return template
+        index += 1
+    }
+    panic("no template " + id)
+}
+
+fn checkIn(name String) NameState {
+    checkName(name, fn(wanted String) EntryKind { lookupSet(wanted, "Work|New Folder", "notes.txt") })
+}
+
+test "names are validated" {
+    expect(checkIn("Holiday") == .Ok)
+    expect(checkIn("  Holiday  ") == .Ok)
+    expect(checkIn("") == .Empty)
+    expect(checkIn("   ") == .Empty)
+    expect(checkIn("a/b") == .Slash)
+    expect(checkIn("/") == .Slash)
+    expect(checkIn("line\nbreak") == .ControlChars)
+    expect(checkIn("tab\there") == .ControlChars)
+    expect(checkIn("café") == .Ok)
+    expect(checkIn(".") == .Reserved)
+    expect(checkIn("..") == .Reserved)
+    expect(checkIn(repeated("x", 256)) == .TooLong)
+    expect(checkIn(repeated("x", 255)) == .Ok)
+    expect(checkIn("Work") == .ExistsFolder)
+    expect(checkIn(" Work ") == .ExistsFolder)
+    expect(checkIn("work") == .Ok)
+    expect(checkIn("notes.txt") == .ExistsFile)
+    expect(checkIn(".secret") == .Hidden)
+}
+
+test "only real problems block a name" {
+    expect(!NameState.Hidden.Blocks())
+    expect(!NameState.Ok.Blocks())
+    expect(NameState.Empty.Blocks())
+    expect(NameState.Slash.Blocks())
+    expect(NameState.ExistsFolder.Blocks())
+    expect(NameState.ExistsFile.Blocks())
+    expect(nameMessage(.Ok, "x") == "")
+    expect(text.Contains(nameMessage(.ExistsFolder, " Work "), "“Work”"))
+    expect(nameMessage(.Hidden, ".a") != "")
+}
+
+test "the stem of a name leaves the extension out" {
+    expect(stemLength("report.pdf", false) == 6)
+    expect(stemLength("backup.tar.gz", false) == 6)
+    expect(stemLength("Backup.TAR.XZ", false) == 6)
+    expect(stemLength("archive.2024.gz", false) == 12)
+    expect(stemLength("café crème.txt", false) == 10)
+    expect(stemLength(".bashrc", false) == 7)
+    expect(stemLength(".tar.gz", false) == 4)
+    expect(stemLength(".config.json", false) == 7)
+    expect(stemLength("README", false) == 6)
+    expect(stemLength("photos.2024", true) == 11)
+    expect(stemLength("", false) == 0)
+}
+
+test "taken names get a number" {
+    const three = fn(name String) EntryKind { lookupSet(name, "New Folder|New Folder 2|New Folder 4", "") }
+    expect(uniqueName("New Folder", three) == "New Folder 3")
+    expect(uniqueName("Project", three) == "Project")
+    const one = fn(name String) EntryKind { lookupSet(name, "New Folder", "") }
+    expect(uniqueName("New Folder", one) == "New Folder 2")
+    const files = fn(name String) EntryKind {
+        lookupSet(name, "", "Text Document.txt|Text Document 2.txt|Makefile|.bashrc")
+    }
+    expect(uniqueFileName("Text Document.txt", files) == "Text Document 3.txt")
+    expect(uniqueFileName("Makefile", files) == "Makefile 2")
+    expect(uniqueFileName(".bashrc", files) == ".bashrc 2")
+    expect(uniqueFileName("Sheet.ods", files) == "Sheet.ods")
+}
+
+test "placeholders expand" {
+    const now = localDate(2026, 3, 7)
+    expect(expandTemplate("# {{name}}", "Garden", now) == "# Garden")
+    expect(expandTemplate("{{year}}/01", "x", now) == "2026/01")
+    expect(expandTemplate("on {{date}}", "x", now) == "on 2026-03-07")
+    expect(expandTemplate("{{name}} {{name}}", "A", now) == "A A")
+    expect(expandTemplate("{{unknown}}", "A", now) == "{{unknown}}")
+    expect(safeRelative("docs"))
+    expect(safeRelative("a/b/c.txt"))
+    expect(!safeRelative("../x"))
+    expect(!safeRelative("/etc"))
+    expect(!safeRelative("a//b"))
+    expect(!safeRelative(""))
+}
+
+test "the templates of the application are complete" {
+    const list = parseTemplates(builtinJson()) else problem { panic(problem) }
+    var ids = texts.NewList()
+    var index = 0
+    while index < list.Len() {
+        const template = col.At(list, index)
+        ids.Append(template.Id)
+        expect(template.Name != "" && template.Summary != "" && template.IconName != "")
+        expect(template.Entries.Len() > 0)
+        index += 1
+    }
+    expect(texts.Join(ids, ",") == "project,photo-shoot,invoices,course,music,website")
+}
+
+test "entries that leave the folder are refused" {
+    const source = "{\"templates\":[{\"id\":\"bad\",\"name\":\"Bad\",\"entries\":[{\"path\":\"../evil/\"}," +
+        "{\"path\":\"/abs.txt\",\"content\":\"x\"},{\"path\":\"ok/\"}]},{\"id\":\"\",\"name\":\"skip\"}]}"
+    const list = parseTemplates(source) else problem { panic(problem) }
+    expect(list.Len() == 1)
+    const entries = col.At(list, 0).Entries
+    expect(entries.Len() == 1)
+    const entry = col.At(entries, 0)
+    expect(entry.Path == "ok" && entry.IsDir)
+}
+
+fn mustCreate(template FolderTemplate, target String, now gio.DateTime) void {
+    createFromTemplate(template, target, now) else problem { panic(problem.Message) }
+}
+
+test "folders are created from the templates of the application" {
+    const root = scratchFolder("folder-templates-")
+    const now = localDate(2026, 9, 28)
+    const project = gio.BuildFilename(root, "Garden Shed")
+    mustCreate(templateOf("project"), project, now)
+    expect(isRealDir(gio.BuildFilename(project, "docs")))
+    expect(isRealDir(gio.BuildFilename(project, "src")))
+    expect(isRealDir(gio.BuildFilename(project, "assets")))
+    const readme = readText(gio.BuildFilename(project, "README.md"))
+    expect(text.StartsWith(readme, "# Garden Shed\n"))
+    expect(text.Contains(readme, "2026-09-28"))
+    expect(!text.Contains(readme, "{{"))
+
+    const invoices = gio.BuildFilename(root, "Invoices")
+    mustCreate(templateOf("invoices"), invoices, now)
+    const months = texts.Split("01 02 03 04 05 06 07 08 09 10 11 12", 32)
+    var index = 0
+    while index < months.Len() {
+        expect(entryExists(gio.BuildFilename3(invoices, "2026", months.At(index))))
+        index += 1
+    }
+
+    const site = gio.BuildFilename(root, "Site")
+    mustCreate(templateOf("website"), site, now)
+    expect(text.Contains(readText(gio.BuildFilename(site, "index.html")), "<title>Site</title>"))
+    expect(isRealDir(gio.BuildFilename(site, "img")))
+    expect(entryExists(gio.BuildFilename3(site, "css", "style.css")))
+
+    const plain = gio.BuildFilename(root, "Plain")
+    mustCreate(emptyTemplate(), plain, now)
+    const names = folderNames(plain) else { panic("no folder") }
+    expect(names.Len() == 0)
+
+    match createFromTemplate(templateOf("project"), project, now) {
+        Ok: panic("an existing folder was reused")
+        Err(problem): expect(problem.Code == gio.IoErrorExists())
+    }
+    removeTree(root)
+}
+
+test "a person keeps templates of their own" {
+    const home = scratchFolder("folder-templates-")
+    const templates = gio.BuildFilename(home, "Templates")
+    writeText(gio.BuildFilename4(templates, "Band", "Setlists", "tour.txt"), "gig")
+    makeFolders(gio.BuildFilename(templates, ".hidden")) else problem { panic(problem.Message) }
+    writeText(gio.BuildFilename(templates, "Letter.odt"), "doc")
+    writeText(gio.BuildFilename(templates, "Empty Text.txt"), "")
+
+    const user = loadUserTemplates(templates)
+    expect(user.Len() == 1)
+    const band = col.At(user, 0)
+    expect(band.Name == "Band" && band.Source != "")
+    expect(band.Summary == "Your template with Setlists")
+
+    const documents = documentTemplates(templates)
+    expect(documents.Len() == 2)
+    expect(col.At(documents, 0).Name == "Empty Text.txt")
+    expect(col.At(documents, 1).Name == "Letter.odt")
+
+    const target = gio.BuildFilename(home, "Summer Tour")
+    mustCreate(band, target, localDate(2026, 1, 1))
+    expect(readText(gio.BuildFilename3(target, "Setlists", "tour.txt")) == "gig")
+
+    const source = gio.BuildFilename(home, "Client A")
+    makeFolders(gio.BuildFilename3(source, "Briefs", "2026")) else problem { panic(problem.Message) }
+    writeText(gio.BuildFilename3(source, "Briefs", "brief.txt"), "secret")
+    const saved = saveTemplate(source, templates, false) else problem { panic(problem.Message) }
+    expect(gio.PathBasename(saved) == "Client A")
+    expect(entryExists(gio.BuildFilename3(saved, "Briefs", "2026")))
+    expect(!entryExists(gio.BuildFilename3(saved, "Briefs", "brief.txt")))
+    const again = saveTemplate(source, templates, true) else problem { panic(problem.Message) }
+    expect(gio.PathBasename(again) == "Client A 2")
+    expect(readText(gio.BuildFilename3(again, "Briefs", "brief.txt")) == "secret")
+
+    match saveTemplate(home, templates, false) {
+        Ok(_): panic("a folder that contains Templates was accepted")
+        Err(problem): expect(problem.Code == gio.IoErrorInvalidArgument())
+    }
+    removeTree(home)
+}
+
+fn repeated(piece String, count i32) String {
+    var result = ""
+    var index = 0
+    while index < count {
+        result = result + piece
+        index += 1
+    }
+    result
+}

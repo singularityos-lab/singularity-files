@@ -1,0 +1,275 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.format
+import std.text
+import texts
+
+fn archiveCacheRoot() String { gio.BuildFilename(gio.BuildFilename(gio.XdgUserCacheDir(), "singularity-files"), "archives") }
+
+/// The folder an opened archive is shown from, when the path is inside one, or "".
+fn archiveRootFor(path String) String {
+    if path == "" return ""
+    state.With(fn(s filesState) String capture(path) {
+        var found = ""
+        s.archiveViews.Each(fn(root String, archive String) void capture(&found, path) {
+            discard archive
+            if found == "" && (path == root || text.StartsWith(path, root + "/")) { found = text.Copy(root) }
+        })
+        found
+    })
+}
+
+/// The archive that is shown from a folder, or "".
+fn archiveOf(root String) String {
+    state.With(fn(s filesState) String capture(root) {
+        var found = ""
+        s.archiveViews.Visit(root, fn(archive String) void capture(&found) { found = text.Copy(archive) })
+        found
+    })
+}
+
+fn isArchiveItem(item FileItem) bool {
+    if isArchiveType(item.ContentType) return true
+    if item.IsFolder return false
+    archiveKindFromName(item.Name) != .Unknown
+}
+
+fn isDiskImage(item FileItem) bool {
+    const name = gio.Utf8Strdown(gio.PathBasename(item.Location))
+    if text.EndsWith(name, ".iso") || text.EndsWith(name, ".img") || text.EndsWith(name, ".img.xz") return true
+    const kind = item.ContentType
+    if kind == "application/x-cd-image" || kind == "application/x-raw-disk-image" return true
+    kind == "application/x-raw-disk-image-xz-compressed" || kind == "application/vnd.efi.iso" || kind == "application/vnd.efi.img"
+}
+
+/// Shows an archive as a folder that can only be read.
+fn openArchiveAsFolder(item FileItem) void {
+    const source = item.Path()
+    if source == "" return
+    const key = archiveKey(source + ":" + format.I64(item.Size) + ":" + format.I64(item.Modified))
+    const folder = gio.BuildFilename(archiveCacheRoot(), key)
+    if archiveOf(folder) != "" && gio.FileTest(folder, gio.FileTestIsDir()) {
+        navigateUser(folder)
+        return
+    }
+    removeTree(folder)
+    const name = text.Copy(item.Name)
+    const kept = text.Copy(folder)
+    const archive = text.Copy(source)
+    discard startExtract(
+        $ExtractJob { ArchivePath = text.Copy(source) DestDir = text.Copy(folder) ReadOnly = true UseTrash = false },
+        gio.StrdupPrintf(tr("Opening %s"), [gio.PrintfS(item.Name)]),
+        fn(ended FileOp) void capture($name, $kept, $archive) {
+            if ended.Errored || ended.Cancelled {
+                removeTree(kept)
+                if ended.Errored { showArchiveError(name, ended.ErrorMessage) }
+                return
+            }
+            state.Edit(fn(&s filesState) void capture(kept, archive) { s.archiveViews.Set(kept, text.Copy(archive)) })
+            navigateUser(kept)
+            if ended.Rejected > 0 { showToast(unsafeText(ended.Rejected)) }
+        }
+    )
+}
+
+/// The name of the folder an archive is opened in: the first half of a SHA-256 in hexadecimal.
+fn archiveKey(value String) String { texts.Slice(gio.ComputeChecksumForString(.Sha256, value), 0, 24) }
+
+fn unsafeText(count i32) String {
+    gio.StrdupPrintf(trN("%d unsafe item was not extracted", "Skipped %d unsafe items", count), [gio.PrintfD(i64.From(count))])
+}
+
+fn showArchiveError(name String, message String) void {
+    const window = nativeWindow() else { return }
+    const reason = if message != "" { text.Copy(message) } else { tr("The archive is damaged or its format is unsupported.") }
+    sinty.NewMessageDialog(window, gio.StrdupPrintf(tr("Couldn't Open \"%s\""), [gio.PrintfS(name)]), "dialog-error", reason, tr("OK")).Present()
+}
+
+/// Extracts an archive; here tells that it goes to a folder of its own next to it.
+fn runExtract(item FileItem, folder String, here bool) void {
+    const source = item.Path()
+    if source == "" return
+    const name = text.Copy(item.Name)
+    const target = text.Copy(folder)
+    discard startExtract(
+        $ExtractJob { ArchivePath = source DestDir = text.Copy(folder) ReadOnly = false UseTrash = true },
+        gio.StrdupPrintf(tr("Extracting %s"), [gio.PrintfS(item.Name)]),
+        fn(ended FileOp) void capture($name, $target, here) {
+            if ended.Errored || ended.Cancelled {
+                if here { removeTree(target) }
+                if ended.Errored { showArchiveError(name, ended.ErrorMessage) }
+                return
+            }
+            const result = if here { flattenSingleChild(target) } else { text.Copy(target) }
+            if ended.Rejected > 0 { showToast(unsafeText(ended.Rejected)) }
+            refreshFolder()
+            if here return
+            const ui = shownUi() else { return }
+            const shown = text.Copy(result)
+            ui.Window.AddActionToast(
+                gio.StrdupPrintf(tr("Extracted to \"%s\""), [gio.PrintfS(gio.PathBasename(result))]), tr("Show"), 5,
+                fn() void capture($shown) { navigateUser(shown) }
+            )
+        }
+    )
+}
+
+fn extractArchiveHere(item FileItem) void {
+    const source = item.Path()
+    if source == "" return
+    if archiveRootFor(source) != "" {
+        extractArchiveTo(item)
+        return
+    }
+    runExtract(item, extractHereFolder(source), true)
+}
+
+fn extractArchiveTo(item FileItem) void {
+    const dialog = sit.NewFileDialog()
+    dialog.SetTitle(tr("Extract To"))
+    dialog.SetAcceptLabel(tr("Extract"))
+    dialog.SetInitialFolder(locationParent(item.Location))
+    const wanted = item.Clone()
+    dialog.SelectFolderAsync(nativeWindow(), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($wanted) {
+        const chosen = asked.SelectFolderFinish($result) else { return }
+        const folder = locationOf(chosen)
+        if !isAddress(folder) { runExtract(wanted, folder, false) }
+    })
+}
+
+fn extractCurrentArchive() void {
+    const root = archiveRootFor(currentPath())
+    if root == "" return
+    const archive = archiveOf(root)
+    const item = readItem(archive) else {
+        showArchiveError(gio.PathBasename(archive), "")
+        return
+    }
+    extractArchiveTo(item)
+}
+
+fn compressSelectedFiles() void {
+    const selected = selectedItems()
+    const folder = currentPath()
+    if selected.IsEmpty() || folder == "" || archiveRootFor(folder) != "" return
+    var sources = texts.NewList()
+    selected.Each(fn(index i32, item FileItem) void capture(&sources) {
+        discard index
+        if item.Path() != "" { sources.Append(item.Path()) }
+    })
+    if sources.Len() == 0 return
+    const name = if selected.Len() == 1 { archiveStem(col.At(selected, 0).Name) } else { tr("Archive") }
+    const ui = shownUi() else { return }
+    const place = currentFolder()
+    showCreateArchive(ui.Host.Application.Native, nativeWindow(), folder, sources, name, fn($job CreateJob) void capture($place) {
+        const output = text.Copy(job.OutputPath)
+        const kept = text.Copy(place)
+        discard startCreate($job, fn(ended FileOp) void capture($output, $kept) {
+            if ended.Errored {
+                showArchiveError(gio.PathBasename(output), ended.ErrorMessage)
+                return
+            }
+            if ended.Cancelled return
+            if ended.ResultPath != "" { revealNewItem(kept, ended.ResultPath, false) }
+            if ended.Outputs > 1 {
+                showToast(gio.StrdupPrintf(
+                    trN("Saved in %d part", "Saved in %d parts", ended.Outputs), [gio.PrintfD(i64.From(ended.Outputs))]
+                ))
+            }
+        })
+    })
+}
+
+/// Adds what an archive holds to the properties, read while the window is up.
+fn addArchiveProperties(grid sit.Grid, row i32, path String) void {
+    if path == "" return
+    var captions = texts.NewList()
+    captions.Append(tr("Contents:"))
+    captions.Append(tr("Compressed:"))
+    captions.Append(tr("Uncompressed:"))
+    captions.Append(tr("Ratio:"))
+    captions.Append(tr("Format:"))
+    var values = col.NewVec<sit.Label>()
+    var index = 0
+    while index < captions.Len() {
+        const caption = sit.NewLabel(captions.At(index))
+        caption.SetHalign(.End)
+        caption.AddCssClass("dim-label")
+        caption.AddCssClass("caption")
+        grid.Attach(caption, 0, row + index, 1, 1)
+        const value = sit.NewLabel(if index == 0 { tr("Reading the archive…") } else { "" })
+        value.SetHalign(.Start)
+        value.SetWrap(true)
+        value.SetMaxWidthChars(28)
+        value.SetSelectable(true)
+        grid.Attach(value, 1, row + index, 1, 1)
+        values.Push(value)
+        index += 1
+    }
+    const source = concurrent.NewCancellationSource()
+    const stop = source.Token()
+    discard grid.OnDestroy(fn() void capture($source) { source.Cancel() })
+    const place = text.Copy(path)
+    discard sinty.RunCancellable<Result<ArchiveListing, ArchiveError>>(
+        stop,
+        fn(asked concurrent.Cancellation) Result<ArchiveListing, ArchiveError> capture($place) { listArchive(place, .None, .Some(asked.Clone())) },
+        fn(result Result<ArchiveListing, ArchiveError>) void capture($values) {
+            match result {
+                Ok(listing): fillArchiveProperties(values, listing)
+                Err(problem): {
+                    const message = archiveErrorText(problem)
+                    setLine(values, 0, if message != "" { message } else { tr("Couldn't read the archive.") })
+                }
+            }
+        }
+    )
+}
+
+fn setLine(values col.Vec<sit.Label>, index i32, line String) void {
+    discard values.Visit(index, fn(label sit.Label) void capture(line) { label.SetLabel(line) })
+}
+
+fn sizeOfBytes(size i64) String { gio.FormatSize(unsignedSize(size)) }
+
+fn fillArchiveProperties(values col.Vec<sit.Label>, listing ArchiveListing) void {
+    const files = gio.StrdupPrintf(trN("%d file", "%d files", listing.Files), [gio.PrintfD(i64.From(listing.Files))])
+    const folders = gio.StrdupPrintf(trN("%d folder", "%d folders", listing.Folders), [gio.PrintfD(i64.From(listing.Folders))])
+    setLine(values, 0, if listing.Folders > 0 { files + ", " + folders } else { files })
+    const compressed = sizeOfBytes(listing.Compressed)
+    setLine(values, 1, if listing.Volumes > 1 {
+        gio.StrdupPrintf(
+            trN("%s in %d part", "%s in %d parts", listing.Volumes), [gio.PrintfS(compressed), gio.PrintfD(i64.From(listing.Volumes))]
+        )
+    } else {
+        compressed
+    })
+    setLine(values, 2, sizeOfBytes(listing.Uncompressed))
+    setLine(values, 3, ratioText(listing.Compressed, listing.Uncompressed))
+    var line = listing.Kind.Label()
+    if listing.FormatName != "" { line = line + ", " + listing.FormatName }
+    if listing.Encrypted { line = gio.StrdupPrintf(tr("%s, protected with a password"), [gio.PrintfS(line)]) }
+    setLine(values, 4, line)
+}
+
+/// Deletes the folders archives were opened in.
+fn cleanArchiveViews() void {
+    const roots = state.Edit(fn(&s filesState) texts.List {
+        var found = texts.NewList()
+        s.archiveViews.Each(fn(root String, archive String) void capture(&found) {
+            discard archive
+            found.Append(text.Copy(root))
+        })
+        s.archiveViews = col.NewMap<String>()
+        found
+    })
+    var index = 0
+    while index < roots.Len() {
+        removeTree(roots.At(index))
+        index += 1
+    }
+}

@@ -1,0 +1,169 @@
+package main
+
+import reals
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+/// Connects the operations to the window that asks and shows.
+fn setupOps(application sit.Application) void {
+    onOpsChanged(fn() void { updateOpsBanner() })
+    onConflict(fn(request ConflictRequest, answer fn(ConflictReply) void) void capture(application) {
+        showConflictDialog(application, request, fn(reply ConflictReply) void capture(answer) { answer(reply) })
+    })
+    onPasswordNeeded(fn(archive String, retry bool, answer fn(Option<String>) void) void capture(application) {
+        showArchivePassword(application, nativeWindow(), archive, retry, fn(password Option<String>) void capture(answer) { answer(password) })
+    })
+}
+
+fn stopAllOps() void {
+    listOps().Each(fn(index i32, op FileOp) void {
+        discard index
+        if !op.Finished { cancelOp(op.Id) }
+    })
+}
+
+/// The content with the banners under it and the count label over it.
+struct contentParts {
+    root sit.Box
+    count sit.Label
+    archive sinty.Banner
+    system sinty.Banner
+    revealer sit.Revealer
+    label sit.Label
+    bar sit.ProgressBar
+}
+
+fn insetBanner(banner sinty.Banner) void {
+    const widget = banner.AsWidget()
+    widget.SetVisible(false)
+    widget.SetMarginStart(12)
+    widget.SetMarginEnd(12)
+    widget.SetMarginBottom(6)
+}
+
+fn buildContent(content sit.Widget) contentParts {
+    const outer = sit.NewBox(.Vertical, 0)
+    content.SetHexpand(true)
+    content.SetVexpand(true)
+    const archive = sinty.NewBanner("", .Info)
+    archive.SetIconName("package-x-generic-symbolic")
+    archive.SetButtonLabel(tr("Extract…"))
+    archive.OnButtonClicked(fn() void { extractCurrentArchive() })
+    insetBanner(archive)
+    const system = sinty.NewBanner(tr("System files. Changes here can prevent the computer from starting."), .Warning)
+    system.SetIconName("dialog-warning-symbolic")
+    system.SetButtonLabel(tr("Go to Home"))
+    system.SetSecondaryLabel(tr("Hide"))
+    system.OnButtonClicked(fn() void { navigateUser(gio.HomeDirectory()) })
+    system.OnSecondaryClicked(fn() void { hideSystemBanner() })
+    insetBanner(system)
+
+    const overlay = sit.NewOverlay()
+    overlay.SetChild(content)
+    const count = sit.NewLabel("")
+    count.AddCssClass("dim-label")
+    count.AddCssClass("caption")
+    count.AddCssClass("files-count-overlay")
+    count.SetHalign(.End)
+    count.SetValign(.End)
+    count.SetMarginStart(12)
+    count.SetMarginEnd(12)
+    count.SetMarginBottom(8)
+    count.SetCanTarget(false)
+    overlay.AddOverlay(count)
+    const motion = sit.NewEventControllerMotion()
+    discard motion.OnMotion(fn(x f64, y f64) void capture(overlay, count) {
+        const width = reals.Of(i64.From(overlay.GetWidth()))
+        const height = reals.Of(i64.From(overlay.GetHeight()))
+        const over = x > width - 220.0 && y > height - 56.0
+        count.SetHalign(if over { sit.Align.Start } else { sit.Align.End })
+    })
+    overlay.AddController(motion)
+    outer.Append(overlay)
+    outer.Append(archive.AsWidget())
+    outer.Append(system.AsWidget())
+
+    const revealer = sit.NewRevealer()
+    revealer.SetTransitionType(.SlideUp)
+    revealer.SetTransitionDuration(180)
+    revealer.SetRevealChild(false)
+    const line = sit.NewBox(.Horizontal, 10)
+    line.AddCssClass("files-ops-banner")
+    line.SetMarginStart(12)
+    line.SetMarginEnd(12)
+    line.SetMarginTop(6)
+    line.SetMarginBottom(6)
+    const icon = sit.NewImageFromIconName("emblem-synchronizing-symbolic")
+    icon.SetPixelSize(18)
+    line.Append(icon)
+    const label = sit.NewLabel("")
+    label.SetHalign(.Start)
+    label.SetHexpand(false)
+    label.SetEllipsize(.Middle)
+    label.SetMaxWidthChars(40)
+    line.Append(label)
+    const bar = sit.NewProgressBar()
+    bar.SetHexpand(true)
+    bar.SetValign(.Center)
+    bar.AddCssClass("files-ops-progress")
+    line.Append(bar)
+    setOpsBar(bar)
+    const stop = sit.NewButtonFromIconName("process-stop-symbolic")
+    stop.AddCssClass("flat")
+    stop.SetTooltipText(tr("Cancel all operations"))
+    discard stop.OnClicked(fn() void { stopAllOps() })
+    line.Append(stop)
+    revealer.SetChild(line)
+    outer.Append(revealer)
+    contentParts { root = outer count = count archive = archive system = system revealer = revealer label = label bar = bar }
+}
+
+fn skippedText(count i32) String {
+    gio.StrdupPrintf(trN("%d item skipped", "%d items skipped", count), [gio.PrintfD(i64.From(count))])
+}
+
+fn updateOpsBanner() void {
+    const ui = shownUi() else { return }
+    const ops = listOps()
+    const active = activeOps()
+    var finished = false
+    var skipped = 0
+    ops.Each(fn(index i32, op FileOp) void capture(&finished, &skipped) {
+        discard index
+        finished = finished || op.Finished
+        skipped += op.Skipped
+    })
+    const reveal = active > 0 || finished
+    ui.OpsRevealer.SetRevealChild(reveal)
+    if !reveal return
+    ui.OpsBar.SetFraction(clampUnit(aggregateFraction()))
+    ui.OpsLabel.SetLabel(opsLine(ops, active, finished, skipped))
+}
+
+fn opsLine(ops col.Vec<FileOp>, active i32, finished bool, skipped i32) String {
+    if active == 0 && finished {
+        if skipped > 0 return gio.StrdupPrintf(tr("Done, %s"), [gio.PrintfS(skippedText(skipped))])
+        return "Done"
+    }
+    if ops.Len() != 1 return format.I32(active) + " file operations"
+    const op = col.At(ops, 0)
+    if op.Errored return "Failed: " + op.ErrorMessage
+    var line = if op.Waiting {
+        gio.StrdupPrintf(tr("%s, waiting for your choice"), [gio.PrintfS(op.DisplayName)])
+    } else {
+        text.Copy(op.DisplayName)
+    }
+    if op.Finished && op.Skipped > 0 { line = line + ", " + skippedText(op.Skipped) }
+    line
+}
+
+fn updateCountLabel() void {
+    const ui = shownUi() else { return }
+    const count = ui.Store.GetNItems()
+    ui.CountLabel.SetLabel(if count == 1 { "1 item" } else { format.U32(count) + " items" })
+}

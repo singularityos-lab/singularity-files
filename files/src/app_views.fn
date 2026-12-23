@@ -1,0 +1,451 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.bytes
+import std.text
+
+/// The two views and the pages next to them.
+struct fileViews {
+    stack sit.Stack
+    store sit.ListStore
+    selection sit.MultiSelection
+    list sinty.DataListView
+    grid sinty.DataGridView
+    empty sit.Box
+    browser sinty.ColumnBrowser
+    disks sit.FlowBox
+}
+
+struct listColumns {
+    author sit.ColumnViewColumn
+    size sit.ColumnViewColumn
+    kind sit.ColumnViewColumn
+    modified sit.ColumnViewColumn
+}
+
+@threadlocal
+var shownColumns Option<listColumns> = .None
+
+fn columnsOfList() Option<listColumns> { shownColumns.With(fn(held Option<listColumns>) Option<listColumns> { held }) }
+
+fn listItemOf(item sit.ListItem) Option<FileItem> {
+    const value = item.GetItem() else { return .None }
+    itemOf(keyOf(value))
+}
+
+/// Lets a file be dragged out of the widget that shows it.
+fn attachFileDrag(widget sit.Widget) void {
+    const drag = sit.NewDragSource()
+    drag.SetActions(sit.DragActionCopy() | sit.DragActionMove())
+    const source = widget.AsWidget()
+    discard drag.OnPrepare(fn(x f64, y f64) Option<sit.ContentProvider> capture(source) {
+        discard x
+        discard y
+        const item = rowItem(source) else { return .None }
+        const uri = item.Uri()
+        const files = sit.NewContentProviderForValue(sit.ContentValueOfFiles([uri]))
+        const list = sit.NewContentProviderForBytes("text/uri-list", $bytes.FromString(uri + "\r\n"))
+        const plain = sit.NewContentProviderForBytes("text/plain", $bytes.FromString(uri))
+        .Some(sit.NewContentProviderUnion([files, list, plain]))
+    })
+    widget.AddController(drag)
+    discard sinty.AttachDragLift(drag, .Some(widget.AsWidget()))
+}
+
+fn isCut(item FileItem) bool { clipboardIsCut() && clipboardHas(item.Location) }
+
+fn setClass(widget sit.Widget, name String, on bool) void { if on { widget.AddCssClass(name) } else { widget.RemoveCssClass(name) } }
+
+fn avatarPath(user String) String {
+    if user == "" { return "" }
+    const path = "/var/lib/AccountsService/icons/" + user
+    if gio.FileTest(path, gio.FileTestExists()) { path } else { "" }
+}
+
+fn nameFactory() sit.SignalListItemFactory {
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(row sit.ListItem) void {
+        const box = sit.NewBox(.Horizontal, 12)
+        const image = sit.NewImage()
+        image.SetPixelSize(24)
+        box.Append(image)
+        box.Append(sit.NewLabel(""))
+        attachFileDrag(box)
+        row.SetChild(box)
+    })
+    discard factory.OnBind(fn(row sit.ListItem) void {
+        const item = listItemOf(row) else { return }
+        const box = row.GetChild() else { return }
+        const first = box.GetFirstChild() else { return }
+        const image = first.AsImage() else { return }
+        const second = first.GetNextSibling() else { return }
+        const label = second.AsLabel() else { return }
+        keepRowItem(box, item.Key)
+        label.SetLabel(item.Name)
+        bindThumbnail(image, .None, item, 24, true)
+        setClass(box, "cut", isCut(item))
+    })
+    factory
+}
+
+fn authorFactory() sit.SignalListItemFactory {
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(row sit.ListItem) void {
+        const box = sit.NewBox(.Horizontal, 6)
+        box.SetHalign(.Start)
+        const picture = sinty.NewAvatarPicture(20)
+        picture.AsWidget().SetVisible(false)
+        const label = sit.NewLabel("")
+        label.AddCssClass("dim-label")
+        box.Append(picture.AsWidget())
+        box.Append(label)
+        keepAvatar(box, picture)
+        row.SetChild(box)
+    })
+    discard factory.OnBind(fn(row sit.ListItem) void {
+        const item = listItemOf(row) else { return }
+        const box = row.GetChild() else { return }
+        const first = box.GetFirstChild() else { return }
+        const second = first.GetNextSibling() else { return }
+        const label = second.AsLabel() else { return }
+        label.SetLabel(item.Owner)
+        showAvatar(box, avatarPath(item.Owner))
+    })
+    factory
+}
+
+fn textFactory(align sit.Align, start i32, end i32, dim bool, shorten bool, value fn(FileItem) String) sit.SignalListItemFactory {
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(row sit.ListItem) void capture(align, start, end, dim, shorten) {
+        const label = sit.NewLabel("")
+        label.SetHalign(align)
+        if start > 0 { label.SetMarginStart(start) }
+        if end > 0 { label.SetMarginEnd(end) }
+        if shorten { label.SetEllipsize(.End) }
+        if dim { label.AddCssClass("dim-label") }
+        row.SetChild(label)
+    })
+    discard factory.OnBind(fn(row sit.ListItem) void capture(value) {
+        const item = listItemOf(row) else { return }
+        const child = row.GetChild() else { return }
+        const label = child.AsLabel() else { return }
+        label.SetLabel(value(item))
+    })
+    factory
+}
+
+fn sizeText(item FileItem) String {
+    if item.IsFolder || !item.HasSize return "--"
+    const size = u64.From(item.Size) else { return "--" }
+    gio.FormatSize(size)
+}
+
+fn kindText(item FileItem) String {
+    if item.IsFolder return tr("Folder")
+    if item.ContentType == "" return ""
+    gio.ContentTypeGetDescription(item.ContentType)
+}
+
+/// The day a file changed, as short as its age allows.
+fn modifiedText(item FileItem) String {
+    if item.Modified <= 0 return ""
+    const time = gio.NewDateTimeFromUnixLocal(item.Modified) else { return "" }
+    const now = gio.NewDateTimeNowLocal() else { return "" }
+    const days = now.Difference(time) / 86400000000
+    if days == 0 return dateText(time, tr("%H:%M"))
+    if days < 365 return dateText(time, tr("%b %d"))
+    dateText(time, tr("%Y-%m-%d"))
+}
+
+fn orderOf(value i32) sit.Ordering {
+    if value < 0 return .Smaller
+    if value > 0 return .Larger
+    .Equal
+}
+
+fn itemSorter(compare fn(FileItem, FileItem) i32) sit.CustomSorter {
+    sit.NewCustomSorter(fn(a sit.ModelItem, b sit.ModelItem) sit.Ordering capture(compare) {
+        const first = itemOf(keyOf(a)) else { return .Equal }
+        const second = itemOf(keyOf(b)) else { return .Equal }
+        orderOf(compare(first, second))
+    })
+}
+
+fn compareNumbers(a i64, b i64) i32 {
+    if a < b return -1
+    if a > b return 1
+    0
+}
+
+fn listColumn(table sit.ColumnView, title String, factory sit.SignalListItemFactory, width i32) sit.ColumnViewColumn {
+    const column = sit.NewColumnViewColumn(.Some(text.Copy(title)), .Some(factory.AsListItemFactory()))
+    column.SetResizable(true)
+    if width > 0 { column.SetFixedWidth(width) }
+    table.AppendColumn(column)
+    column
+}
+
+fn setupList(list sinty.DataListView) void {
+    const table = list.Columns()
+    table.AddCssClass("file-view")
+    const name = listColumn(table, "Name", nameFactory(), 0)
+    name.SetExpand(true)
+    const author = listColumn(table, "Author", authorFactory(), 150)
+    const size = listColumn(table, "Size", textFactory(.End, 0, 0, false, false, sizeText), 0)
+    const kind = listColumn(table, "Type", textFactory(.Start, 12, 0, true, true, kindText), 140)
+    const modified = listColumn(table, "Modified", textFactory(.End, 0, 12, true, false, modifiedText), 90)
+    shownColumns.Edit(fn(&held Option<listColumns>) void capture(author, size, kind, modified) {
+        held = .Some(listColumns { author = author size = size kind = kind modified = modified })
+    })
+    name.SetSorter(itemSorter(fn(a FileItem, b FileItem) i32 { gio.Utf8Collate(a.Name, b.Name) }))
+    size.SetSorter(itemSorter(fn(a FileItem, b FileItem) i32 { compareNumbers(a.Size, b.Size) }))
+    kind.SetSorter(itemSorter(fn(a FileItem, b FileItem) i32 { gio.Utf8Collate(a.ContentType, b.ContentType) }))
+    modified.SetSorter(itemSorter(fn(a FileItem, b FileItem) i32 { compareNumbers(a.Modified, b.Modified) }))
+    followHeaders(table)
+    const headers = sit.NewGestureClick()
+    headers.SetButton(3)
+    discard headers.OnPressed(fn(count i32, x f64, y f64) void capture(table) {
+        discard count
+        if y < 36.0 { showColumnMenu(table, x, y) }
+    })
+    table.AddController(headers)
+    const rows = sit.NewGestureClick()
+    rows.SetButton(3)
+    rows.SetPropagationPhase(.Capture)
+    discard rows.OnPressed(fn(count i32, x f64, y f64) void capture(table, rows) {
+        discard count
+        const item = listItemAt(table, x, y) else { return }
+        discard rows.SetState(.Claimed)
+        selectForMenu(item)
+        showContextMenu(table, item, x, y)
+    })
+    table.AddController(rows)
+    list.OnRowActivated(fn(position u32) void { onItemActivated(position) })
+    const scroll = list.Scroll()
+    list.OnBackgroundRightClicked(fn(x f64, y f64) void capture(scroll) { showBackgroundMenu(scroll, x, y) })
+}
+
+/// Turns a click on a header into the sort settings.
+fn followHeaders(table sit.ColumnView) void {
+    const sorter = table.GetSorter() else { return }
+    const headers = sit.ColumnViewSorterOf(sorter) else { return }
+    discard headers.OnChanged(fn(change sit.SorterChange) void capture(headers) {
+        discard change
+        const column = headers.GetPrimarySortColumn() else { return }
+        const title = column.GetTitle()
+        const ascending = match headers.GetPrimarySortOrder() {
+            Ascending: true
+            _: false
+        }
+        const settings = prefs()
+        discard settings.SetString("sort-method", sortMethodOf(title))
+        discard settings.SetString("sort-order", if ascending { "ascending" } else { "descending" })
+        sortFiles()
+    })
+}
+
+fn sortMethodOf(title String) String {
+    if title == "Size" return "size"
+    if title == "Type" return "type"
+    if title == "Modified" return "date"
+    "name"
+}
+
+struct gridCell implements col.Cloner<gridCell> {
+    image sit.Image
+    spinner sit.Spinner
+    badge sit.Image
+    label sit.Label
+
+    fn Clone(self) gridCell { gridCell { image = self.image spinner = self.spinner badge = self.badge label = self.label } }
+}
+
+fn newGridCell(row sit.ListItem) void {
+    const box = sit.NewBox(.Vertical, 6)
+    box.AddCssClass("file-grid-item")
+    box.SetHalign(.Center)
+    box.SetValign(.Start)
+    box.SetHexpand(false)
+    box.SetVexpand(false)
+    const image = sit.NewImage()
+    image.SetPixelSize(48)
+    image.AddCssClass("file-icon")
+    const spinner = sit.NewSpinner()
+    spinner.SetHalign(.Center)
+    spinner.SetValign(.Center)
+    spinner.SetVisible(false)
+    const badge = sit.NewImageFromIconName("edit-cut-symbolic")
+    badge.SetPixelSize(14)
+    badge.SetHalign(.End)
+    badge.SetValign(.End)
+    badge.SetVisible(false)
+    badge.AddCssClass("cut-badge")
+    const overlay = sit.NewOverlay()
+    overlay.SetChild(image)
+    overlay.AddOverlay(spinner)
+    overlay.AddOverlay(badge)
+    const picture = sinty.NewAvatarPicture(22)
+    const owner = picture.AsWidget()
+    owner.SetHalign(.End)
+    owner.SetValign(.End)
+    owner.SetMarginEnd(2)
+    owner.SetMarginBottom(2)
+    owner.SetVisible(false)
+    overlay.AddOverlay(owner)
+    const label = sit.NewLabel("")
+    label.SetEllipsize(.End)
+    label.SetWrap(true)
+    label.SetWrapMode(.WordChar)
+    label.SetLines(2)
+    label.SetMaxWidthChars(12)
+    label.SetJustify(.Center)
+    box.Append(overlay)
+    box.Append(label)
+    keepAvatar(box, picture)
+    keepGridCell(box, gridCell { image = image spinner = spinner badge = badge label = label })
+    const menu = sit.NewGestureClick()
+    menu.SetButton(3)
+    discard menu.OnPressed(fn(count i32, x f64, y f64) void capture(box) {
+        discard count
+        const item = rowItem(box) else { return }
+        showContextMenu(box, item, x, y)
+    })
+    box.AddController(menu)
+    attachFileDrag(box)
+    row.SetChild(box)
+}
+
+fn bindGridCell(row sit.ListItem) void {
+    const item = listItemOf(row) else { return }
+    const box = row.GetChild() else { return }
+    const cell = gridCellOf(box) else { return }
+    keepRowItem(box, item.Key)
+    cell.label.SetLabel(item.Name)
+    cell.image.SetPixelSize(gridIconSize())
+    bindThumbnail(cell.image, .Some(cell.spinner), item, gridIconSize(), false)
+    const cut = isCut(item)
+    cell.badge.SetVisible(cut)
+    setClass(box, "cut", cut)
+    showAvatar(box, if item.IsFolder { avatarPath(item.Owner) } else { "" })
+}
+
+fn unbindGridCell(row sit.ListItem) void {
+    const box = row.GetChild() else { return }
+    const cell = gridCellOf(box) else { return }
+    releasePicture(cell.image)
+    stopSpinner(.Some(cell.spinner))
+    cell.badge.SetVisible(false)
+    showAvatar(box, "")
+    box.RemoveCssClass("cut")
+}
+
+fn setupGrid(grid sinty.DataGridView) void {
+    const table = grid.Grid()
+    table.AddCssClass("file-grid")
+    grid.SetMaxColumns(8)
+    grid.SetMinColumns(2)
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(row sit.ListItem) void { newGridCell(row) })
+    discard factory.OnBind(fn(row sit.ListItem) void { bindGridCell(row) })
+    discard factory.OnUnbind(fn(row sit.ListItem) void { unbindGridCell(row) })
+    grid.SetFactory(factory)
+    discard table.OnActivate(fn(position u32) void { onItemActivated(position) })
+    const scroll = grid.Scroll()
+    grid.OnBackgroundRightClicked(fn(x f64, y f64) void capture(scroll) { showBackgroundMenu(scroll, x, y) })
+}
+
+fn addViewKeys(widget sit.Widget) void {
+    const keys = sit.NewEventControllerKey()
+    keys.SetPropagationPhase(.Capture)
+    discard keys.OnKeyPressed(fn(value u32, code u32, modifiers u32) bool {
+        discard code
+        onKeyPressed(value, modifiers)
+    })
+    widget.AddController(keys)
+}
+
+/// Builds the views of a folder inside a scroller.
+fn setupFileView(container sit.ScrolledWindow) fileViews {
+    const store = sit.NewListStore()
+    discard store.OnItemsChanged(fn(position u32, removed u32, added u32) void {
+        discard position
+        discard removed
+        discard added
+        updateCountLabel()
+    })
+    const selection = sit.NewMultiSelection(store)
+    discard selection.OnSelectionChanged(fn(position u32, count u32) void {
+        discard position
+        discard count
+        updateMenuActions()
+    })
+    const stack = sit.NewStack()
+    stack.SetTransitionType(.Crossfade)
+    const list = sinty.NewDataListView()
+    list.SetSelectionModel(selection)
+    setupList(list)
+    discard stack.AddTitled(list.Root, "list", "List")
+    const grid = sinty.NewDataGridView()
+    setupGrid(grid)
+    grid.SetSelectionModel(selection)
+    addViewKeys(list.Columns())
+    addViewKeys(grid.Grid())
+    discard stack.AddTitled(grid.Root, "grid", "Grid")
+    const empty = sit.NewBox(.Vertical, 0)
+    empty.SetHexpand(true)
+    empty.SetVexpand(true)
+    discard stack.AddNamed(empty, "empty")
+    const menu = sit.NewGestureClick()
+    menu.SetButton(3)
+    discard menu.OnPressed(fn(count i32, x f64, y f64) void capture(stack, store) {
+        discard count
+        if currentFolder() != "" && store.GetNItems() == 0 { showBackgroundMenu(stack, x, y) }
+    })
+    stack.AddController(menu)
+    const network = sinty.NewStatusPage(
+        "network-workgroup-symbolic", tr("No Network Shares Found"),
+        "No Samba/SMB shares were discovered on the local network.\nUse \"Connect to Server\" at the top of this page to connect to a specific address."
+    )
+    discard stack.AddNamed(network.Root, "network-empty")
+    const browser = sinty.NewColumnBrowser()
+    discard stack.AddNamed(browser.Root, "column")
+    const disks = disksPage(stack)
+    container.SetChild(stack)
+    const mode = viewMode()
+    stack.SetVisibleChildName(mode)
+    if mode == "column" {
+        discard sit.AddIdle(200, fn() bool {
+            if currentFolder() != "" { updateViewMode() }
+            false
+        })
+    }
+    fileViews { stack = stack store = store selection = selection list = list grid = grid empty = empty browser = browser disks = disks }
+}
+
+fn disksPage(stack sit.Stack) sit.FlowBox {
+    const wrapper = sit.NewBox(.Vertical, 0)
+    wrapper.SetHexpand(true)
+    wrapper.SetVexpand(true)
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetVexpand(true)
+    const disks = sit.NewFlowBox()
+    disks.SetHomogeneous(true)
+    disks.SetColumnSpacing(16)
+    disks.SetRowSpacing(16)
+    disks.SetMarginTop(16)
+    disks.SetMarginBottom(16)
+    disks.SetMarginStart(16)
+    disks.SetMarginEnd(16)
+    disks.SetMaxChildrenPerLine(6)
+    disks.SetMinChildrenPerLine(2)
+    disks.SetSelectionMode(.None)
+    scroll.SetChild(disks)
+    sinty.ApplyTitlebarInset(scroll)
+    wrapper.Append(scroll)
+    discard stack.AddNamed(wrapper, "disks")
+    disks
+}

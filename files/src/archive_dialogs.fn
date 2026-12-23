@@ -1,0 +1,327 @@
+package main
+
+import sinty
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+fn writableKinds() [7]ArchiveKind { [.Zip, .SevenZip, .TarGz, .TarXz, .TarZst, .TarBz2, .Tar] }
+
+/// The size of the parts for a choice of the dialog; 0 keeps one file.
+fn partSize(choice u32) i64 {
+    if choice == 1 return 104857600
+    if choice == 2 return 734003200
+    if choice == 3 return 1073741824
+    if choice == 4 return 4194304000
+    0
+}
+
+fn folderLabel(folder String) String {
+    if folder == gio.HomeDirectory() return tr("Home")
+    gio.PathBasename(folder)
+}
+
+fn levelsOf(kind ArchiveKind) texts.List {
+    var labels = texts.NewList()
+    if kind.CanStore() { labels.Append(CompressionLevel.Store.Label()) }
+    labels.Append(CompressionLevel.Fast.Label())
+    labels.Append(CompressionLevel.Normal.Label())
+    labels.Append(CompressionLevel.Best.Label())
+    labels
+}
+
+fn levelAt(kind ArchiveKind, choice u32) CompressionLevel {
+    if !kind.HasLevels() return .Normal
+    const position = if kind.CanStore() { i64.From(choice) } else { i64.From(choice) + 1 }
+    if position == 0 return .Store
+    if position == 1 return .Fast
+    if position == 3 return .Best
+    .Normal
+}
+
+struct createArchiveForm {
+    dialog sinty.AppDialog
+    folder String
+    sources texts.List
+    name sit.Entry
+    message sit.Label
+    icon sit.Image
+    formats sinty.ChoiceButton
+    levels sinty.ChoiceButton
+    levelRow sinty.ActionRow
+    protect sinty.PreferencesGroup
+    password sinty.EntryRow
+    confirm sinty.EntryRow
+    parts sinty.ChoiceButton
+    create sit.Button
+
+    fn Clone(self) createArchiveForm {
+        createArchiveForm {
+            dialog = self.dialog folder = text.Copy(self.folder) sources = self.sources.Copy() name = self.name
+            message = self.message icon = self.icon formats = self.formats levels = self.levels levelRow = self.levelRow
+            protect = self.protect password = self.password confirm = self.confirm parts = self.parts create = self.create
+        }
+    }
+
+    fn kind(self) ArchiveKind {
+        var left = self.formats.Selected()
+        for kind in writableKinds() {
+            if !supportsWriting(kind) continue
+            if left == 0 return kind
+            left -= 1
+        }
+        .Zip
+    }
+
+    fn target(self) String {
+        gio.BuildFilename(self.folder, texts.Trim(self.name.GetText()) + self.kind().Extension())
+    }
+
+    fn protected(self) bool { self.protect.AsWidget().GetVisible() && self.password.Text() != "" }
+
+    fn syncFormat(self) void {
+        const kind = self.kind()
+        self.levels.SetStrings(levelsOf(kind))
+        self.levels.SetSelected(if kind.CanStore() { 2 } else { 1 })
+        self.levelRow.AsWidget().SetVisible(kind.HasLevels())
+        self.protect.AsWidget().SetVisible(supportsEncryption(kind))
+        discard self.validate()
+    }
+
+    fn validate(self) bool {
+        const name = texts.Trim(self.name.GetText())
+        var problem = ""
+        var warnOnly = false
+        if name == "" {
+            problem = tr("Enter an archive name.")
+        } else {
+            if text.Contains(name, "/") {
+                problem = tr("Names cannot contain \"/\".")
+            } else {
+                if gio.FileTest(self.target(), gio.FileTestExists()) { problem = tr("An item with this name already exists.") }
+            }
+        }
+        if problem == "" && self.protect.AsWidget().GetVisible() && self.password.Text() != self.confirm.Text() {
+            problem = tr("The passwords differ.")
+            warnOnly = self.confirm.Text() == ""
+        }
+        const fine = problem == ""
+        if fine {
+            const locked = self.protected()
+            self.message.SetLabel(if locked {
+                tr("AES-256, file names stay visible")
+            } else {
+                gio.StrdupPrintf(tr("Saved as %s"), [gio.PrintfS(gio.PathBasename(self.target()))])
+            })
+            self.icon.SetFromIconName(if locked { "channel-secure-symbolic" } else { "emblem-ok-symbolic" })
+            self.message.RemoveCssClass("error")
+        } else {
+            self.message.SetLabel(problem)
+            self.icon.SetFromIconName("dialog-warning-symbolic")
+            if !warnOnly { self.message.AddCssClass("error") }
+        }
+        self.create.SetSensitive(fine)
+        fine
+    }
+
+    fn job(self) CreateJob {
+        const kind = self.kind()
+        CreateJob {
+            Sources = self.sources.Copy() OutputPath = self.target() Kind = kind Level = levelAt(kind, self.levels.Selected())
+            Password = if self.protected() { self.password.Text() } else { "" } VolumeSize = partSize(self.parts.Selected())
+        }
+    }
+}
+
+/// Asks for the name, the format and the protection of a new archive.
+fn showCreateArchive(
+    application sit.Application,
+    parent Option<sit.Window>,
+    folder String,
+    sources texts.List,
+    defaultName String,
+    $create fn($CreateJob) void
+) void {
+    const dialog = sinty.NewApplicationDialog(.Some(application), tr("Create Archive"), 520, true)
+    match parent {
+        Some(owner): dialog.Window.SetTransientFor(owner)
+        None: {}
+    }
+    dialog.Window.SetResizable(false)
+    const body = dialogBody()
+    dialog.Content.Append(body)
+
+    const header = sit.NewBox(.Horizontal, 16)
+    header.SetMarginStart(6)
+    header.SetMarginEnd(6)
+    header.Append(dialogIcon("package-x-generic"))
+    const fields = sit.NewBox(.Vertical, 6)
+    fields.SetHexpand(true)
+    fields.SetValign(.Center)
+    const count = sources.Len()
+    const what = sit.NewLabel(if count == 1 {
+        gio.StrdupPrintf(tr("\"%s\" in %s"), [gio.PrintfS(gio.PathBasename(sources.At(0))), gio.PrintfS(folderLabel(folder))])
+    } else {
+        gio.StrdupPrintf(trN("%d item in %s", "%d items in %s", count), [gio.PrintfD(i64.From(count)), gio.PrintfS(folderLabel(folder))])
+    })
+    what.SetXalign(0.0)
+    what.SetEllipsize(.Middle)
+    what.AddCssClass("dim-label")
+    fields.Append(what)
+    const name = sit.NewEntry()
+    name.SetHexpand(true)
+    name.SetPlaceholderText(tr("Archive name"))
+    name.SetText(defaultName)
+    sinty.AttachEditableMenu(name, true)
+    fields.Append(name)
+    const line = newMessageLine()
+    fields.Append(line.root)
+    header.Append(fields)
+    body.Append(header)
+
+    const formatGroup = sinty.NewPreferencesGroup(tr("Format"))
+    var labels = texts.NewList()
+    for kind in writableKinds() {
+        if supportsWriting(kind) { labels.Append(kind.Label()) }
+    }
+    const formats = sinty.NewChoiceButtonFromStrings(labels)
+    formats.AsWidget().SetValign(.Center)
+    const formatRow = sinty.NewActionRow(tr("Type"), tr("ZIP opens anywhere, 7z is smaller"))
+    formatRow.AddSuffix(formats.AsWidget())
+    formatGroup.AddRow(formatRow.AsWidget())
+    const levels = sinty.NewChoiceButtonFromStrings(levelsOf(.Zip))
+    levels.AsWidget().SetValign(.Center)
+    const levelRow = sinty.NewActionRow(tr("Compression"), "")
+    levelRow.AddSuffix(levels.AsWidget())
+    formatGroup.AddRow(levelRow.AsWidget())
+    var sizes = texts.NewList()
+    sizes.Append(tr("Off"))
+    sizes.Append(tr("100 MB"))
+    sizes.Append(tr("700 MB"))
+    sizes.Append(tr("1 GB"))
+    sizes.Append(tr("4 GB"))
+    const parts = sinty.NewChoiceButtonFromStrings(sizes)
+    parts.AsWidget().SetValign(.Center)
+    const partRow = sinty.NewActionRow(tr("Split into Parts"), tr("Parts named .001, .002 and so on"))
+    partRow.AddSuffix(parts.AsWidget())
+    formatGroup.AddRow(partRow.AsWidget())
+    body.Append(formatGroup.AsWidget())
+
+    const protect = sinty.NewPreferencesGroup(tr("Protection"))
+    const password = sinty.NewPasswordRow(tr("Password"), "")
+    const confirm = sinty.NewPasswordRow(tr("Confirm Password"), "")
+    confirm.AsWidget().SetVisible(false)
+    protect.AddRow(password.AsWidget())
+    protect.AddRow(confirm.AsWidget())
+    body.Append(protect.AsWidget())
+
+    const button = sit.NewButtonWithLabel(tr("Create"))
+    button.AddCssClass("suggested-action")
+    const bar = dialogButtons()
+    bar.Append(dialog.AddCancelButton(""))
+    bar.Append(button)
+    dialog.Content.Append(bar)
+    dialog.Window.SetDefaultWidget(button)
+
+    const form = createArchiveForm {
+        dialog = dialog folder = text.Copy(folder) sources = sources.Copy() name = name message = line.label icon = line.icon
+        formats = formats levels = levels levelRow = levelRow protect = protect password = password confirm = confirm
+        parts = parts create = button
+    }
+    const submitted = form.Clone()
+    const submit = sinty.NewAction(fn() void capture($submitted, $create) {
+        if !submitted.validate() return
+        create(submitted.job())
+        submitted.dialog.CloseDialog()
+    })
+    const onFormat = form.Clone()
+    formats.OnSelected(fn(index u32) void capture($onFormat) {
+        discard index
+        onFormat.syncFormat()
+    })
+    const onName = form.Clone()
+    discard name.OnChanged(fn() void capture($onName) { discard onName.validate() })
+    const onPassword = form.Clone()
+    password.OnChanged(fn() void capture($onPassword) {
+        onPassword.confirm.AsWidget().SetVisible(onPassword.password.Text() != "")
+        discard onPassword.validate()
+    })
+    const onConfirm = form.Clone()
+    confirm.OnChanged(fn() void capture($onConfirm) { discard onConfirm.validate() })
+    const onEnter = submit.Clone()
+    discard name.OnActivate(fn() void capture($onEnter) { onEnter.Call() })
+    discard button.OnClicked(fn() void capture($submit) { submit.Call() })
+    form.syncFormat()
+    dialog.Window.Present()
+    discard name.GrabFocus()
+    name.SelectRegion(0, -1)
+}
+
+/// Asks for the password of an archive; none tells that the person gave up.
+fn showArchivePassword(
+    application sit.Application,
+    parent Option<sit.Window>,
+    archiveName String,
+    retry bool,
+    $answer fn(Option<String>) void
+) void {
+    const dialog = sinty.NewApplicationDialog(.Some(application), tr("Password Required"), 440, true)
+    match parent {
+        Some(owner): dialog.Window.SetTransientFor(owner)
+        None: {}
+    }
+    dialog.Window.SetResizable(false)
+    const body = dialogBody()
+    dialog.Content.Append(body)
+    const header = sit.NewBox(.Horizontal, 16)
+    header.Append(dialogIcon("package-x-generic"))
+    const words = sit.NewBox(.Vertical, 4)
+    words.SetValign(.Center)
+    const headline = sit.NewLabel(gio.StrdupPrintf(tr("\"%s\" is protected"), [gio.PrintfS(archiveName)]))
+    headline.SetXalign(0.0)
+    headline.SetWrap(true)
+    headline.AddCssClass("title-4")
+    words.Append(headline)
+    const note = sit.NewLabel(if retry { tr("Wrong password.") } else { "" })
+    note.SetXalign(0.0)
+    note.SetWrap(true)
+    note.AddCssClass(if retry { "error" } else { "dim-label" })
+    words.Append(note)
+    header.Append(words)
+    body.Append(header)
+
+    const group = sinty.NewPreferencesGroup(tr("Unlock"))
+    const password = sinty.NewPasswordRow(tr("Password"), "")
+    group.AddRow(password.AsWidget())
+    body.Append(group.AsWidget())
+
+    const done = sinty.NewSharedCounter(0)
+    const respond = sinty.NewCallback<bool>(fn(given bool) void capture($answer, $done, password, dialog) {
+        if done.Get() != 0 return
+        done.Set(1)
+        answer(if given { .Some(password.Text()) } else { .None })
+        dialog.CloseDialog()
+    })
+    const onEnter = respond.Clone()
+    password.OnEntryActivated(fn() void capture($onEnter) { onEnter.Call(true) })
+    const bar = dialogButtons()
+    const cancel = sit.NewButtonWithLabel(tr("Cancel"))
+    const onCancel = respond.Clone()
+    discard cancel.OnClicked(fn() void capture($onCancel) { onCancel.Call(false) })
+    dialog.SetCancelButton(cancel)
+    bar.Append(cancel)
+    const extract = sit.NewButtonWithLabel(tr("Extract"))
+    extract.AddCssClass("suggested-action")
+    const onExtract = respond.Clone()
+    discard extract.OnClicked(fn() void capture($onExtract) { onExtract.Call(true) })
+    bar.Append(extract)
+    dialog.Content.Append(bar)
+    dialog.Window.SetDefaultWidget(extract)
+    discard dialog.Window.OnCloseRequest(fn() bool capture($respond) {
+        respond.Call(false)
+        false
+    })
+    dialog.Window.Present()
+    discard password.GrabFocus()
+}

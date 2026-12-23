@@ -1,0 +1,113 @@
+package main
+
+import sinty
+import sit
+import sit.gio as gio
+import std.json
+import std.text
+import texts
+
+fn ushRoot() String { gio.HomeDirectory() + "/.local/share/ush" }
+
+fn existingFolder(path String) String { if gio.FileTest(path, gio.FileTestIsDir()) { text.Copy(path) } else { "" } }
+
+/// The home of the Linux shell, or "" when it is not installed.
+fn ushLinuxHome() String { existingFolder(ushRoot() + "/layers/persistent/home") }
+
+/// The home of the developer shell, or "" until it is first opened.
+fn ushDevHome() String { existingFolder(ushRoot() + "/layers/persistent/dev-home") }
+
+/// The folders shared with Linux, from the policy file of the broker.
+fn ushSharedDirs(developer bool) texts.List {
+    var found = texts.NewList()
+    const source = gio.ReadTextFile(ushRoot() + "/policy.json", 4194304) else { return found }
+    const root = json.Parse(source) else { return found }
+    match root {
+        Array(list): {
+            var entries = list
+            while true {
+                const entry = entries.PopFront() else { break }
+                match entry {
+                    Object(one): {
+                        var fields = one
+                        const kind = takeText(&fields, "category", "")
+                        const decision = takeText(&fields, "decision", "")
+                        const resource = takeText(&fields, "resource", "")
+                        const matching = kind == "devdir" || (developer && kind == "devdir-dev")
+                        if matching && decision == "allow" && resource != "" { found.Append(resource) }
+                    }
+                    _: {}
+                }
+            }
+        }
+        _: {}
+    }
+    found
+}
+
+/// The folder a menu entry shares: the folder itself or the one of the file; "" inside the storage of the shell.
+fn ushShareTarget(item FileItem) String {
+    if ushLinuxHome() == "" { return "" }
+    const path = item.Path()
+    if path == "" { return "" }
+    const root = ushRoot()
+    if path == root || text.StartsWith(path, root + "/") { return "" }
+    if item.IsFolder { path } else { gio.PathDirname(path) }
+}
+
+fn askBroker(method String, path String) Result<sinty.Variant, String> {
+    const bus = sinty.SessionBus() else { return .Err("no session bus") }
+    bus.CallSync(
+        "dev.sinty.ush.Broker", "/dev/sinty/ush/Broker", "dev.sinty.ush.Broker1", method,
+        sinty.VariantTuple1(sinty.VariantText(path)), 25000
+    )
+}
+
+fn brokerSays(method String, path String) bool {
+    const reply = askBroker(method, path) else { return false }
+    reply.At(0).Bool()
+}
+
+fn ushIsDirTrusted(path String) bool { brokerSays("IsDirTrusted", path) }
+
+fn ushIsDevDirTrusted(path String) bool { brokerSays("IsDevDirTrusted", path) }
+
+fn sendNote(id String, title String, body String, icon String) void {
+    const ui = shownUi() else { return }
+    var note = sinty.NewAppNotification(title)
+    note.Body = text.Copy(body)
+    note.Icon = text.Copy(icon)
+    ui.Host.Application.SendNotification(id, note)
+}
+
+/// Shares a folder with the developer shell, or stops.
+fn ushSetDevDirShared(path String, shared bool) void {
+    match askBroker(if shared { "TrustDevDir" } else { "UntrustDevDir" }, path) {
+        Ok(_): {}
+        Err(problem): {
+            sit.Warning("singularity-files", "ush: developer share toggle failed: " + problem)
+            return
+        }
+    }
+    const body = if shared { tr("dsh can read and write %s.") } else { tr("dsh no longer has access to %s.") }
+    sendNote(
+        "ush-dev-share", if shared { tr("Shared with the developer shell") } else { tr("Stopped sharing with the developer shell") },
+        gio.StrdupPrintf(body, [gio.PrintfS(path)]), "applications-engineering"
+    )
+}
+
+/// Shares a folder with Linux, or stops.
+fn ushSetDirShared(path String, shared bool) void {
+    match askBroker(if shared { "TrustDir" } else { "UntrustDir" }, path) {
+        Ok(_): {}
+        Err(problem): {
+            sit.Warning("singularity-files", "ush: share toggle failed: " + problem)
+            return
+        }
+    }
+    const body = if shared { tr("ush can read and write %s.") } else { tr("ush no longer has access to %s.") }
+    sendNote(
+        "ush-share", if shared { tr("Shared with Linux") } else { tr("Stopped sharing with Linux") },
+        gio.StrdupPrintf(body, [gio.PrintfS(path)]), "ush-penguin"
+    )
+}

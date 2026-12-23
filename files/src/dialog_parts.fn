@@ -1,0 +1,55 @@
+package main
+
+import sit
+
+/// The column that holds the groups of a dialog.
+fn dialogBody() sit.Box {
+    const body = sit.NewBox(.Vertical, 14)
+    body.SetMarginStart(18)
+    body.SetMarginEnd(18)
+    body.SetMarginTop(6)
+    body.SetMarginBottom(12)
+    body
+}
+
+fn dialogIcon(name String) sit.Image {
+    const icon = sit.NewImageFromIconName(name)
+    icon.SetPixelSize(64)
+    icon.SetValign(.Start)
+    icon
+}
+
+/// The row of buttons at the end of a dialog, filled from the right.
+fn dialogButtons() sit.Box {
+    const bar = sit.NewBox(.Horizontal, 8)
+    bar.SetMarginStart(18)
+    bar.SetMarginEnd(18)
+    bar.SetMarginBottom(16)
+    bar.SetMarginTop(4)
+    const spacer = sit.NewBox(.Horizontal, 0)
+    spacer.SetHexpand(true)
+    bar.Append(spacer)
+    bar
+}
+
+struct messageLine {
+    root sit.Box
+    icon sit.Image
+    label sit.Label
+}
+
+/// A small line with an icon that tells what is wrong with a name.
+fn newMessageLine() messageLine {
+    const root = sit.NewBox(.Horizontal, 6)
+    root.SetSizeRequest(-1, 20)
+    const icon = sit.NewImage()
+    icon.SetPixelSize(16)
+    root.Append(icon)
+    const label = sit.NewLabel("")
+    label.SetXalign(0.0)
+    label.SetWrap(true)
+    label.SetHexpand(true)
+    label.AddCssClass("caption")
+    root.Append(label)
+    messageLine { root = root icon = icon label = label }
+}

@@ -1,0 +1,53 @@
+package main
+
+import sinty
+import sit
+import texts
+
+/// Asks for the address of a server and hands it over.
+fn showConnectToServer(application sit.Application, parent Option<sit.Window>, $connect fn(String) void) void {
+    const dialog = sinty.NewApplicationDialog(.Some(application), tr("Connect to Server"), 440, true)
+    match parent {
+        Some(owner): dialog.Window.SetTransientFor(owner)
+        None: {}
+    }
+    dialog.Window.SetResizable(false)
+    const box = sit.NewBox(.Vertical, 12)
+    box.SetMarginTop(6)
+    box.SetMarginBottom(16)
+    box.SetMarginStart(24)
+    box.SetMarginEnd(24)
+    const example = sit.NewLabel(tr("For example sftp://user@host"))
+    example.SetWrap(true)
+    example.SetXalign(0.0)
+    example.AddCssClass("dim-label")
+    box.Append(example)
+    const entry = sit.NewEntry()
+    entry.SetPlaceholderText("sftp://user@hostname")
+    entry.SetHexpand(true)
+    sinty.AttachEditableMenu(entry, true)
+    box.Append(entry)
+    const row = sit.NewBox(.Horizontal, 8)
+    row.SetHalign(.End)
+    const cancel = sit.NewButtonWithLabel(tr("Cancel"))
+    discard cancel.OnClicked(fn() void capture(dialog) { dialog.CloseDialog() })
+    dialog.SetCancelButton(cancel)
+    const accept = sit.NewButtonWithLabel(tr("Connect"))
+    accept.AddCssClass("suggested-action")
+    const heard = sinty.NewCallback<String>($connect)
+    const second = heard.Clone()
+    discard accept.OnClicked(fn() void capture(dialog, entry, $heard) { submitServer(dialog, entry, heard) })
+    discard entry.OnActivate(fn() void capture(dialog, entry, $second) { submitServer(dialog, entry, second) })
+    row.Append(cancel)
+    row.Append(accept)
+    box.Append(row)
+    dialog.Content.Append(box)
+    dialog.Window.Present()
+}
+
+fn submitServer(dialog sinty.AppDialog, entry sit.Entry, heard sinty.Callback<String>) void {
+    const address = texts.Trim(entry.GetText())
+    if address == "" return
+    heard.Call(address)
+    dialog.CloseDialog()
+}

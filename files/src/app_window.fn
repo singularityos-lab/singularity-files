@@ -1,0 +1,495 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+@threadlocal
+var swipePages Option<sinty.SwipeNavigation> = .None
+
+@threadlocal
+var volumesWatched bool = false
+
+fn updateSwipe(back bool, forward bool) void {
+    const held = swipePages.With(fn(pages Option<sinty.SwipeNavigation>) Option<sinty.SwipeNavigation> { pages })
+    const pages = held else { return }
+    pages.SetCanGoBack(back)
+    pages.SetCanGoForward(forward)
+}
+
+/// The path bar with the entries that take its place.
+struct pathParts {
+    stack sit.Stack
+    bar sit.Box
+    entry sit.Entry
+    search sit.Entry
+    completions sit.Popover
+    list sit.ListBox
+}
+
+/// The widgets the window builder makes before the state is complete.
+struct barParts {
+    back sit.Button
+    forward sit.Button
+    path pathParts
+    find sit.Button
+}
+
+fn windowTitle() String {
+    match pickerTitle() {
+        Some(title): { return title }
+        None: {}
+    }
+    if !pickerActive() { return "Files" }
+    if isSaveMode() { return "Save File" }
+    if isDirectoryMode() { "Select Folder" } else { "Select File" }
+}
+
+fn acceptButtonLabel() String {
+    match pickerAcceptLabel() {
+        Some(label): { return label }
+        None: {}
+    }
+    if isSaveMode() { return tr("Save") }
+    if isDirectoryMode() { tr("Select") } else { tr("Open") }
+}
+
+/// Opens the first selected file or folder of the search results.
+fn openSearchResult() void {
+    const items = selectedItems()
+    if items.IsEmpty() {
+        clearSearch()
+        return
+    }
+    const item = col.At(items, 0)
+    if item.IsFolder {
+        navigateUser(item.Location)
+        return
+    }
+    clearSearch()
+    launchFile(item.Location)
+}
+
+/// Moves the selection of the search results by one row and wraps around.
+fn stepSelection(down bool) void {
+    const ui = shownUi() else { return }
+    const count = ui.Store.GetNItems()
+    if count == 0 { return }
+    var current = count - 1
+    var index u32 = 0
+    while index < count {
+        if ui.Selection.IsSelected(index) {
+            current = index
+            index = count
+        } else {
+            index += 1
+        }
+    }
+    const next = if down { (current + 1) % count } else { if current > 0 { current - 1 } else { count - 1 } }
+    discard ui.Selection.SelectItem(next, true)
+}
+
+fn addSearchKeys(entry sit.Entry) void {
+    const keys = sit.NewEventControllerKey()
+    keys.SetPropagationPhase(.Capture)
+    discard keys.OnKeyPressed(fn(value u32, code u32, modifiers u32) bool {
+        discard code
+        discard modifiers
+        if value == sit.KeyReturn() || value == sit.KeyKP_Enter() {
+            openSearchResult()
+            return true
+        }
+        if value == sit.KeyEscape() {
+            stopSearching()
+            return true
+        }
+        if value == sit.KeyDown() || value == sit.KeyUp() {
+            stepSelection(value == sit.KeyDown())
+            return true
+        }
+        false
+    })
+    entry.AddController(keys)
+    discard entry.OnChanged(fn() void capture(entry) {
+        setCurrentSearch(entry.GetText())
+        refreshFolder()
+    })
+}
+
+fn addPathKeys(parts pathParts) void {
+    const keys = sit.NewEventControllerKey()
+    discard keys.OnKeyPressed(fn(value u32, code u32, modifiers u32) bool capture(parts) {
+        discard code
+        discard modifiers
+        if value == sit.KeyReturn() || value == sit.KeyKP_Enter() {
+            const path = expandHome(texts.Trim(parts.entry.GetText()))
+            parts.completions.Popdown()
+            if path != "" && entryExists(path) { navigateUser(path) }
+            parts.stack.SetVisibleChildName("bar")
+            return true
+        }
+        if value == sit.KeyEscape() {
+            parts.completions.Popdown()
+            parts.stack.SetVisibleChildName("bar")
+            return true
+        }
+        false
+    })
+    parts.entry.AddController(keys)
+    discard parts.entry.OnChanged(fn() void { updatePathCompletions() })
+}
+
+fn buildPathParts() pathParts {
+    const bar = sit.NewBox(.Horizontal, 4)
+    const stack = sit.NewStack()
+    stack.SetHhomogeneous(false)
+    stack.SetVhomogeneous(false)
+    stack.SetTransitionType(.None)
+    discard stack.AddNamed(bar, "bar")
+    const entry = sit.NewEntry()
+    entry.SetWidthChars(40)
+    entry.SetHexpand(true)
+    discard stack.AddNamed(entry, "entry")
+    stack.SetVisibleChildName("bar")
+    const search = sit.NewEntry()
+    search.SetPlaceholderText(tr("Search…"))
+    search.SetWidthChars(30)
+    search.SetHexpand(true)
+    search.SetIconFromIconName(.Primary, "system-search-symbolic")
+    discard stack.AddNamed(search, "search")
+    addSearchKeys(search)
+
+    const popover = sit.NewPopover()
+    popover.SetParent(stack)
+    popover.SetHasArrow(false)
+    popover.SetPosition(.Bottom)
+    popover.SetHalign(.Fill)
+    popover.SetSizeRequest(380, -1)
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetMaxContentHeight(200)
+    scroll.SetPropagateNaturalHeight(true)
+    const list = sit.NewListBox()
+    list.SetSelectionMode(.Single)
+    scroll.SetChild(list)
+    popover.SetChild(scroll)
+    discard list.OnRowActivated(fn(row sit.ListBoxRow) void { chooseCompletion(row) })
+    const parts = pathParts { stack = stack bar = bar entry = entry search = search completions = popover list = list }
+    addPathKeys(parts)
+    parts
+}
+
+fn toggleSearch(parts pathParts) void {
+    setCurrentSearch("")
+    if parts.stack.GetVisibleChildName() == "search" {
+        parts.stack.SetVisibleChildName("bar")
+        refreshFolder()
+        return
+    }
+    parts.search.SetText("")
+    parts.stack.SetVisibleChildName("search")
+    discard parts.search.GrabFocus()
+}
+
+fn buildBar(host sinty.AppHost, window sinty.AppWindow) barParts {
+    const picker = pickerActive()
+    const sidebar = window.AddBubbleIcon("sidebar-show-symbolic", tr("Toggle Sidebar (F9)"), fn() void {})
+    sidebar.SetVisible(!picker)
+    if !picker { sidebar.SetActionName("win.toggle-sidebar") }
+    const back = window.AddBubbleIcon("go-previous-symbolic", tr("Back"), fn() void { goBack() })
+    back.SetVisible(false)
+    const forward = window.AddBubbleIcon("go-next-symbolic", tr("Forward"), fn() void { goForward() })
+    forward.SetVisible(false)
+    if picker {
+        const cancel = window.AddBubbleText(tr("Cancel"), host.Emitter(), cancelCode())
+        sinty.FocusSetCancel(cancel, true)
+    }
+    const parts = buildPathParts()
+    const bubble = sit.NewBox(.Horizontal, 0)
+    bubble.AddCssClass("files-path-bubble")
+    bubble.SetHexpand(false)
+    bubble.SetOverflow(.Hidden)
+    bubble.Append(parts.stack)
+    window.AddBubbleWidget(bubble)
+    const find = sit.NewButtonFromIconName("system-search-symbolic")
+    if picker {
+        const accept = window.AddBubbleSuggested(acceptButtonLabel(), host.Emitter(), acceptCode())
+        accept.SetUseUnderline(pickerAcceptLabel().IsSome())
+    } else {
+        find.AddCssClass("flat")
+        find.SetTooltipText(tr("Search"))
+        discard find.OnClicked(fn() void capture(parts) { toggleSearch(parts) })
+        window.AddBubbleWidget(find)
+        discard parts.stack.OnVisibleChildName(fn() void capture(parts, find) {
+            find.SetVisible(parts.stack.GetVisibleChildName() == "bar")
+        })
+    }
+    barParts { back = back forward = forward path = parts find = find }
+}
+
+/// Codes the bubbles of a file chooser post.
+fn cancelCode() u64 { 9001 }
+
+fn acceptCode() u64 { 9002 }
+
+fn viewIcon(mode String) String {
+    if mode == "grid" { return "view-grid-symbolic" }
+    if mode == "column" { "view-paged-symbolic" } else { "view-list-symbolic" }
+}
+
+fn toolbarButton(window sinty.AppWindow, iconName String, tooltip String) sit.Button {
+    const button = sit.NewButtonFromIconName(iconName)
+    button.SetHasFrame(false)
+    button.AddCssClass("toolbar-button")
+    button.SetTooltipText(tooltip)
+    window.AddBubbleWidget(button)
+    button
+}
+
+/// The buttons that change the view, share and empty the trash.
+struct toolParts {
+    share sit.Button
+    trash sit.Button
+}
+
+fn buildTools(window sinty.AppWindow, stack sit.Stack) toolParts {
+    const mode = viewMode()
+    stack.SetVisibleChildName(mode)
+    const change = toolbarButton(window, viewIcon(mode), tr("Toggle View (Ctrl+Shift+V)"))
+    discard change.OnClicked(fn() void { cycleView() })
+    const smaller = toolbarButton(window, "zoom-out-symbolic", tr("Smaller Icons (Ctrl+Minus)"))
+    discard smaller.OnClicked(fn() void { zoomOut() })
+    const bigger = toolbarButton(window, "zoom-in-symbolic", tr("Bigger Icons (Ctrl+Plus)"))
+    discard bigger.OnClicked(fn() void { zoomIn() })
+    smaller.SetVisible(mode == "grid")
+    bigger.SetVisible(mode == "grid")
+    discard prefs().OnChanged("view-mode", fn(key String) void capture(change, smaller, bigger) {
+        discard key
+        const now = viewMode()
+        change.SetIconName(viewIcon(now))
+        smaller.SetVisible(now == "grid")
+        bigger.SetVisible(now == "grid")
+    })
+    const share = toolbarButton(window, "singularity-share-symbolic", tr("Share"))
+    share.SetActionName("app.share")
+    share.SetVisible(false)
+    const trash = toolbarButton(window, "user-trash-full-symbolic", tr("Empty Trash"))
+    trash.SetVisible(false)
+    discard trash.OnClicked(fn() void { emptyTrash() })
+    discard stack.OnVisibleChildName(fn() void capture(stack) {
+        const child = stack.GetVisibleChildName()
+        if child != "list" && child != "grid" && child != "column" { return }
+        if viewMode() != child { discard prefs().SetString("view-mode", child) }
+        if child == "column" && currentFolder() != "" { restartColumns(currentFolder()) }
+    })
+    toolParts { share = share trash = trash }
+}
+
+fn sidebarScroll(places sit.Box) sit.ScrolledWindow {
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetChild(places)
+    scroll
+}
+
+fn addHomePlaces(places sit.Box) void {
+    addPlace(places, "Home", gio.HomeDirectory(), "user-home-symbolic")
+    addPlace(places, "Documents", specialPath(.Documents), "folder-documents-symbolic")
+    addPlace(places, "Downloads", specialPath(.Download), "folder-download-symbolic")
+    addPlace(places, "Pictures", specialPath(.Pictures), "folder-pictures-symbolic")
+    addPlace(places, "Music", specialPath(.Music), "folder-music-symbolic")
+    addPlace(places, "Videos", specialPath(.Videos), "folder-videos-symbolic")
+}
+
+fn fillPlaces(places sit.Box) void {
+    addPlace(places, "Recent", "recent://", "document-open-recent-symbolic")
+    places.Append(sit.NewSeparator(.Horizontal))
+    addHomePlaces(places)
+    places.Append(sit.NewSeparator(.Horizontal))
+    addPlace(places, "Trash", "trash://", "user-trash-symbolic")
+    watchTrash()
+    addPlace(places, "Network", "smb://", "network-workgroup-symbolic")
+    const linuxHome = ushLinuxHome()
+    if linuxHome != "" {
+        places.Append(sit.NewSeparator(.Horizontal))
+        addPlace(places, "Linux files", linuxHome, "ush-penguin-symbolic")
+    }
+    addPlace(places, "Developer files", ushDevHome(), "applications-engineering-symbolic")
+}
+
+/// Lists the devices again when a volume or the health of a drive changes.
+fn watchVolumes() void {
+    const first = volumesWatched.Edit(fn(&watched bool) bool {
+        const before = watched
+        watched = true
+        !before
+    })
+    if !first { return }
+    discard services.VolumeMonitorDefault().OnChanged(fn() void {
+        if pickerActive() { rebuildPickerDevices() } else { rebuildDevices() }
+    })
+    if !pickerActive() { discard services.WatchDriveHealth(fn() void { rebuildDevices() }) }
+}
+
+fn buildSidebar(window sinty.AppWindow, bookmarks sit.Box, devices sit.Box) sit.Box {
+    const places = sit.NewBox(.Vertical, 2)
+    places.AddCssClass("navigation-sidebar")
+    if pickerActive() {
+        places.SetMarginBottom(10)
+        places.SetMarginStart(8)
+        places.SetMarginEnd(8)
+        addHomePlaces(places)
+    } else {
+        fillPlaces(places)
+    }
+    places.Append(bookmarks)
+    places.Append(devices)
+    window.SetSidebar(sidebarScroll(places))
+    places
+}
+
+fn finishSidebar(window sinty.AppWindow, places sit.Box) void {
+    rebuildBookmarks()
+    watchBookmarks()
+    if pickerActive() {
+        rebuildPickerDevices()
+        watchVolumes()
+        window.SetSidebarVisible(true)
+        return
+    }
+    rebuildDevices()
+    places.Append(newCloudSection())
+    watchVolumes()
+    addBookmarkDrop(places)
+    window.SetSidebarVisible(prefs().GetBoolean("show-sidebar"))
+    window.AddCommand("toggle-sidebar", fn() void capture(window) {
+        const shown = !window.SidebarVisible()
+        window.SetSidebarVisible(shown)
+        discard prefs().SetBoolean("show-sidebar", shown)
+    })
+}
+
+/// The name entry under the files when a file is saved.
+fn nameLine(entry sit.Entry) sit.Box {
+    const line = sit.NewBox(.Horizontal, 8)
+    line.SetMarginStart(12)
+    line.SetMarginEnd(12)
+    line.SetMarginTop(4)
+    line.SetMarginBottom(8)
+    const label = sit.NewLabel(tr("Name:"))
+    label.SetXalign(0.0)
+    line.Append(label)
+    line.Append(entry)
+    line
+}
+
+fn newNameEntry() sit.Entry {
+    const entry = sit.NewEntry()
+    entry.SetHexpand(true)
+    entry.SetPlaceholderText(tr("Enter file name"))
+    match pickerCurrentName() {
+        Some(name): entry.SetText(name)
+        None: {}
+    }
+    discard entry.OnActivate(fn() void { submitPicker() })
+    entry
+}
+
+fn firstFolder() String {
+    const asked = state.With(fn(s filesState) String { text.Copy(s.startFolder) })
+    if asked != "" { return asked }
+    const last = prefs().GetString("last-folder")
+    const path = locationOf(last)
+    if last != "" && !isAddress(path) && entryExists(path) { return path }
+    gio.HomeDirectory()
+}
+
+/// Shows the window of the application, or the file chooser.
+fn showWindow(host sinty.AppHost) sinty.AppWindow {
+    resetWindowState()
+    const picker = pickerActive()
+    const window = host.NewWindow(windowTitle(), 950, 650)
+    discard window.Window.OnCloseRequest(fn() bool {
+        stopWatching()
+        false
+    })
+    window.AddCommand("close", fn() void capture(window) { window.Window.Close() })
+    const bar = buildBar(host, window)
+    const content = sit.NewScrolledWindow()
+    const files = setupFileView(content)
+    const parts = buildContent(content)
+    const bookmarks = sit.NewBox(.Vertical, 2)
+    const devices = sit.NewBox(.Vertical, 2)
+    const entry = newNameEntry()
+    if picker {
+        window.SetContent(content)
+    } else {
+        const pages = sinty.NewSwipeNavigation(parts.root)
+        pages.OnBack(fn() void { goBack() })
+        pages.OnForward(fn() void { goForward() })
+        swipePages.Edit(fn(&held Option<sinty.SwipeNavigation>) void capture(pages) { held = .Some(pages) })
+        window.SetContent(pages.Root)
+    }
+    const tools = buildTools(window, files.stack)
+    const places = buildSidebar(window, bookmarks, devices)
+    keepUi(FilesUi {
+        Host = host Window = window Views = files.stack Store = files.store Selection = files.selection
+        Columns = files.list.Columns() ListScroll = files.list.Root Grid = files.grid.Grid() GridScroll = files.grid.Root
+        EmptyHolder = files.empty Browser = files.browser DisksBox = files.disks PathBar = bar.path.bar PathStack = bar.path.stack
+        PathEntry = bar.path.entry SearchEntry = bar.path.search Completions = bar.path.completions CompletionList = bar.path.list
+        SearchButton = bar.find BackButton = bar.back ForwardButton = bar.forward ShareButton = tools.share
+        EmptyTrashButton = tools.trash CountLabel = parts.count OpsRevealer = parts.revealer OpsLabel = parts.label OpsBar = parts.bar
+        ArchiveBanner = parts.archive SystemBanner = parts.system Places = places Bookmarks = bookmarks Devices = devices
+        NameEntry = entry
+    })
+    finishSidebar(window, places)
+    const keys = sit.NewEventControllerKey()
+    keys.SetPropagationPhase(.Capture)
+    discard keys.OnKeyPressed(fn(value u32, code u32, modifiers u32) bool {
+        discard code
+        onKeyPressed(value, modifiers)
+    })
+    window.Window.AddController(keys)
+    if !openPendingShare() { navigateUser(firstFolder()) }
+    if !picker { openStartArchive() }
+    if picker && isSaveMode() { window.ContentArea.Append(nameLine(entry)) }
+    window.Present()
+    if isPortal() { attachPortalParent(window.Window) }
+    if picker && isSaveMode() { discard entry.GrabFocus() }
+    window
+}
+
+/// Forgets what belonged to a window that was closed.
+fn resetWindowState() void {
+    state.Edit(fn(&s filesState) void {
+        s.emptyKey = ""
+        s.search = ""
+    })
+}
+
+fn attachPortalParent(window sit.Window) void {
+    const parent = portalParent()
+    const surface = window.GetSurface() else { return }
+    const toplevel = surface.AsToplevel() else { return }
+    toplevel.SetApplicationId("dev.sinty.files")
+    if text.StartsWith(parent, "wayland:") {
+        discard toplevel.SetTransientForExported(texts.Slice(parent, 8, text.ByteLen(parent)))
+    }
+}
+
+fn openStartArchive() void {
+    const path = state.Edit(fn(&s filesState) String {
+        const kept = text.Copy(s.startArchive)
+        s.startArchive = ""
+        kept
+    })
+    if path == "" { return }
+    match readItem(path) {
+        Some(item): openArchiveAsFolder(item)
+        None: showArchiveError(gio.PathBasename(path), tr("File not found"))
+    }
+}

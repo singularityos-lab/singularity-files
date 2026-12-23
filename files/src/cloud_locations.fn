@@ -1,0 +1,279 @@
+package main
+
+import reals
+import sinty
+import sinty.collections as col
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+struct locationsState {
+    section Option<sit.Box>
+    active String
+    rows col.Map<sinty.SidebarRow>
+    watched bool
+}
+
+@threadlocal
+var locations locationsState = locationsState { section = .None active = "" rows = col.NewMap<sinty.SidebarRow>() watched = false }
+
+/// Builds the online accounts of the sidebar and follows them.
+fn newCloudSection() sit.Box {
+    const section = sit.NewBox(.Vertical, 2)
+    section.SetVisible(false)
+    locations.Edit(fn(&s locationsState) void capture(section) {
+        s.section = .Some(section)
+        s.active = ""
+        s.rows = col.NewMap<sinty.SidebarRow>()
+    })
+    const first = locations.Edit(fn(&s locationsState) bool {
+        const before = s.watched
+        s.watched = true
+        !before
+    })
+    if !first {
+        rebuildLocations()
+        return section
+    }
+    const manager = sinty.AccountsManagerDefault()
+    discard manager.OnAccountAdded(fn(account sinty.Account) void { rebuildFor(account) })
+    discard manager.OnAccountRemoved(fn(account sinty.Account) void { rebuildFor(account) })
+    discard manager.OnAccountChanged(fn(account sinty.Account) void { rebuildFor(account) })
+    discard manager.OnNeedsAttention(fn(account sinty.Account, reason String) void {
+        discard reason
+        rebuildFor(account)
+    })
+    discard manager.OnReloaded(fn() void { rebuildLocations() })
+    const mounts = services.CloudMountsDefault()
+    discard mounts.OnChanged(fn() void {
+        rebuildLocations()
+        rebuildBookmarks()
+    })
+    manager.Load(fn() void {
+        rebuildLocations()
+        services.CloudMountsDefault().Load()
+    })
+    section
+}
+
+fn rebuildFor(account sinty.Account) void {
+    discard account.Id()
+    rebuildLocations()
+}
+
+fn endpointOf(account sinty.Account, key String) String {
+    match account.GetEndpoint(key) {
+        Some(found): found
+        None: ""
+    }
+}
+
+/// Tells whether an account has storage this application can show.
+fn hasDrive(account sinty.Account) bool {
+    if !account.HasCapability(.Files) { return false }
+    const dav = endpointOf(account, "webdav") != ""
+    const api = endpointOf(account, "files-api")
+    if api == "google-drive" || api == "onedrive" { return true }
+    (api == "webdav" || api == "") && dav
+}
+
+fn activeAccount() String { locations.With(fn(s locationsState) String { text.Copy(s.active) }) }
+
+fn setActiveAccount(id String) void {
+    const rows = locations.Edit(fn(&s locationsState) col.Map<sinty.SidebarRow> capture(id) {
+        s.active = text.Copy(id)
+        copyRows(s.rows)
+    })
+    rows.Each(fn(key String, row sinty.SidebarRow) void capture(id) { row.SetActive(key == id) })
+}
+
+fn copyRows(rows col.Map<sinty.SidebarRow>) col.Map<sinty.SidebarRow> {
+    var copy = col.NewMap<sinty.SidebarRow>()
+    rows.Each(fn(key String, row sinty.SidebarRow) void capture(&copy) { copy.Set(key, row) })
+    copy
+}
+
+/// Marks the account a folder belongs to; true when there is one.
+fn syncCloudActive(location String) bool {
+    const id = match services.CloudMountsDefault().ForPath(location) {
+        Some(drive): text.Copy(drive.AccountId)
+        None: ""
+    }
+    setActiveAccount(id)
+    id != ""
+}
+
+fn mountGlyph(drive services.CloudMount) String {
+    if drive.Status == "offline" { return "network-offline-symbolic" }
+    if drive.Status == "syncing" { return "emblem-synchronizing-symbolic" }
+    if drive.Status == "attention" { "dialog-warning-symbolic" } else { "" }
+}
+
+fn mountState(drive services.CloudMount) String {
+    if drive.Status == "syncing" { return tr("Syncing") }
+    if drive.Status != "offline" { return tr("Up to date") }
+    if drive.Pending == 0 { return tr("Offline, local copies available") }
+    const count = i32.From(drive.Pending) else { 2 }
+    gio.StrdupPrintf(trN("Offline, %u change waits to upload", "Offline, %u changes to upload", count), [gio.PrintfD(i64.From(drive.Pending))])
+}
+
+fn describeAccount(account sinty.Account, drive Option<services.CloudMount>) String {
+    const provider = account.ProviderName()
+    if !account.Healthy() { return gio.StrdupPrintf(tr("%s, sign-in expired"), [gio.PrintfS(provider)]) }
+    match drive {
+        Some(mount): {
+            const line = provider + "\n" + mountState(mount)
+            if mount.Total <= 0 || mount.Used < 0 { return line }
+            line + "\n" + gio.StrdupPrintf(tr("%s of %s used"), [gio.PrintfS(sizeOfBytes(mount.Used)), gio.PrintfS(sizeOfBytes(mount.Total))])
+        }
+        None: gio.StrdupPrintf(tr("%s, not mounted"), [gio.PrintfS(provider)])
+    }
+}
+
+fn accountRow(account sinty.Account, drive Option<services.CloudMount>) sit.WidgetRef {
+    const row = sinty.NewSidebarRow(account.SymbolicIconName(), account.DisplayName())
+    row.Button.SetHexpand(true)
+    row.Button.SetTooltipText(describeAccount(account, drive))
+    var glyph = match drive {
+        Some(mount): mountGlyph(mount)
+        None: ""
+    }
+    if !account.Healthy() { glyph = "dialog-warning-symbolic" }
+    if glyph != "" { appendGlyph(row, glyph) }
+    const id = account.Id()
+    const chosen = text.Copy(id)
+    discard row.Button.OnClicked(fn() void capture($chosen) { activateAccount(chosen) })
+    keepAccountRow(id, row)
+    const line = sit.NewBox(.Horizontal, 0)
+    line.AddCssClass("files-cloud-line")
+    line.Append(row.Button)
+    match drive {
+        Some(mount): {
+            line.Append(unmountButton(id, account.DisplayName()))
+            if mount.Total > 0 && mount.Used >= 0 { return withQuota(line, mount) }
+        }
+        None: {}
+    }
+    line.AsWidget()
+}
+
+fn keepAccountRow(id String, row sinty.SidebarRow) void {
+    const active = locations.Edit(fn(&s locationsState) bool capture(id, row) {
+        s.rows.Set(id, row)
+        s.active == id
+    })
+    row.SetActive(active)
+}
+
+fn appendGlyph(row sinty.SidebarRow, glyph String) void {
+    const child = row.Button.GetChild() else { return }
+    const box = child.AsBox() else { return }
+    const status = sit.NewImageFromIconName(glyph)
+    status.SetPixelSize(16)
+    status.AddCssClass(if glyph == "dialog-warning-symbolic" { "warning" } else { "dim-label" })
+    box.Append(status)
+}
+
+fn unmountButton(id String, name String) sit.Button {
+    const eject = sit.NewButtonFromIconName("media-eject-symbolic")
+    eject.AddCssClass("flat")
+    eject.AddCssClass("files-cloud-eject")
+    eject.SetValign(.Center)
+    eject.SetTooltipText(tr("Unmount"))
+    sinty.SetAccessibleLabel(eject, gio.StrdupPrintf(tr("Unmount %s"), [gio.PrintfS(name)]))
+    const account = text.Copy(id)
+    discard eject.OnClicked(fn() void capture($account) {
+        const wanted = text.Copy(account)
+        services.CloudMountsDefault().Unmount(account, fn(problem String) void capture($wanted) {
+            if problem != "" { sit.Warning("singularity-files", "unmount " + wanted + ": " + problem) }
+        })
+    })
+    eject
+}
+
+fn withQuota(line sit.Box, drive services.CloudMount) sit.WidgetRef {
+    const outer = sit.NewBox(.Vertical, 2)
+    outer.Append(line)
+    const share = clampUnit(reals.Of(drive.Used) / reals.Of(drive.Total))
+    const bar = sit.NewLevelBar()
+    bar.SetMinValue(0.0)
+    bar.SetMaxValue(1.0)
+    bar.SetValue(share)
+    bar.SetMarginStart(40)
+    bar.SetMarginEnd(12)
+    bar.SetMarginBottom(2)
+    bar.AddCssClass("disk-usage-bar")
+    if share > 0.9 {
+        bar.AddCssClass("disk-usage-high")
+    } else {
+        if share > 0.75 { bar.AddCssClass("disk-usage-moderate") }
+    }
+    bar.SetCanTarget(false)
+    outer.Append(bar)
+    outer.AsWidget()
+}
+
+/// Opens the folder of an account, mounting it first, or its files directly when no mount service runs.
+fn activateAccount(id String) void {
+    const account = sinty.AccountsManagerDefault().GetAccount(id) else { return }
+    const mounts = services.CloudMountsDefault()
+    if !mounts.Available() {
+        openCloudAccount(account)
+        return
+    }
+    if mounts.ForAccount(id).IsSome() || !account.Healthy() {
+        openMountOf(account)
+        return
+    }
+    const wanted = account.Clone()
+    mounts.Mount(id, fn(problem String) void capture($wanted) {
+        if problem != "" { sit.Warning("singularity-files", "mount " + wanted.Id() + ": " + problem) }
+        openMountOf(wanted)
+    })
+}
+
+fn openMountOf(account sinty.Account) void {
+    match services.CloudMountsDefault().ForAccount(account.Id()) {
+        Some(drive): {
+            setActiveAccount(account.Id())
+            clearSearch()
+            navigateUser(drive.Path)
+        }
+        None: openCloudAccount(account)
+    }
+}
+
+fn rebuildLocations() void {
+    const held = locations.Edit(fn(&s locationsState) Option<sit.Box> {
+        s.rows = col.NewMap<sinty.SidebarRow>()
+        s.section
+    })
+    const section = held else { return }
+    clearBox(section)
+    section.Append(sit.NewSeparator(.Horizontal))
+    const mounts = services.CloudMountsDefault()
+    var any = false
+    const accounts = sinty.AccountsManagerDefault().GetAccountsFor(.Files)
+    var index = 0
+    while index < accounts.Len() {
+        const account = col.At(accounts, index)
+        index += 1
+        if !hasDrive(account) { continue }
+        if !any {
+            section.Append(sinty.NewSidebarSectionLabel(tr("Online Accounts")))
+            any = true
+        }
+        section.Append(accountRow(account, mounts.ForAccount(account.Id())))
+    }
+    appendSharedRows(section)
+    const gone = locations.Edit(fn(&s locationsState) String {
+        if s.active == "" || s.rows.Has(s.active) { return "" }
+        const lost = text.Copy(s.active)
+        s.active = ""
+        lost
+    })
+    section.SetVisible(locations.With(fn(s locationsState) bool { s.rows.Len() > 0 }))
+    if gone != "" { cloudAccountGone(gone) }
+}

@@ -1,0 +1,28 @@
+package main
+
+fn testHome() String { "/var/home/user" }
+
+test "system folders are recognised" {
+    const home = testHome()
+    expect(systemFolderHolds("/", home))
+    expect(systemFolderHolds("/usr", home))
+    expect(systemFolderHolds("/etc/ssh", home))
+    expect(systemFolderHolds("/boot", home))
+    expect(systemFolderHolds("/var/lib", home))
+    expect(systemFolderHolds("/run", home))
+}
+
+test "places of a person are not system folders" {
+    const home = testHome()
+    expect(!systemFolderHolds(home, home))
+    expect(!systemFolderHolds(home + "/Documents", home))
+    expect(!systemFolderHolds("/var", home))
+    expect(!systemFolderHolds("/var/home", home))
+    expect(!systemFolderHolds("/run/media/user/Disk", home))
+    expect(!systemFolderHolds("/media/Disk", home))
+    expect(!systemFolderHolds("/tmp", home))
+    expect(!systemFolderHolds("/var/tmp", home))
+    expect(!systemFolderHolds("", home))
+    expect(!systemFolderHolds("/home/other", "/home/user"))
+    expect(systemFolderHolds("/var", "/home/user"))
+}

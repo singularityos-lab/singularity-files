@@ -1,0 +1,444 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.text
+import texts
+
+/// The file of the list row at a point.
+fn listItemAt(table sit.ColumnView, x f64, y f64) Option<FileItem> {
+    var found = table.Pick(x, y, sit.PickFlagsDefault())
+    while true {
+        const widget = found else { return .None }
+        if sinty.WidgetKey(widget) == sinty.WidgetKey(table) { return .None }
+        if widget.GetCssName() == "row" { return rowCellItem(widget) }
+        found = widget.GetParent()
+    }
+    .None
+}
+
+fn rowCellItem(row sit.Widget) Option<FileItem> {
+    var cell = row.GetFirstChild()
+    while true {
+        const current = cell else { return .None }
+        match current.GetFirstChild() {
+            Some(child): {
+                const item = rowItem(child)
+                if item.IsSome() { return item }
+            }
+            None: {}
+        }
+        cell = current.GetNextSibling()
+    }
+    .None
+}
+
+/// Selects the row a menu opens on, unless it is part of the selection.
+fn selectForMenu(item FileItem) void {
+    const ui = shownUi() else { return }
+    const keys = storeKeys(ui.Store)
+    var index = 0
+    while index < keys.Len() {
+        if col.At(keys, index) == item.Key {
+            const position = u32.From(index) else { return }
+            if !ui.Selection.IsSelected(position) { discard ui.Selection.SelectItem(position, true) }
+            return
+        }
+        index += 1
+    }
+}
+
+fn showBackgroundMenu(widget sit.Widget, x f64, y f64) void {
+    const menu = sinty.NewContextMenu(widget)
+    pointMenu(menu, x, y)
+    menu.AddItem(tr("New Folder…"), "folder-new-symbolic", fn() void { showNewFolderDialog() })
+    addNewDocumentMenu(menu)
+    if clipboardFiles().Len() > 0 {
+        menu.AddSeparator()
+        menu.AddItem("Paste", "edit-paste-symbolic", fn() void { pasteFiles() })
+    }
+    menu.AddSeparator()
+    menu.AddItem("Open Terminal Here", "utilities-terminal-symbolic", fn() void { launchTerminal() })
+    const owner = widget.AsWidget()
+    menu.AddItem("Copy Path", "edit-copy-symbolic", fn() void capture(owner) {
+        const folder = currentFolder()
+        if folder != "" { owner.GetClipboard().SetText(folder) }
+    })
+    if selectedItems().Len() > 0 {
+        menu.AddSeparator()
+        menu.AddItem("Compress Selected…", "package-x-generic-symbolic", fn() void { compressSelectedFiles() })
+    }
+    menu.Popup()
+}
+
+fn showNewFolderDialog() void {
+    const ui = shownUi() else { return }
+    const folder = currentPath()
+    if folder == "" { return }
+    const place = text.Copy(folder)
+    showNewFolder(ui.Host.Application.Native, nativeWindow(), folder, fn(created String) void capture($place) {
+        revealNewItem(place, created, false)
+    })
+}
+
+/// Lists the folder again, then selects a new file in it and may start renaming it.
+fn revealNewItem(folder String, path String, rename bool) void {
+    if currentFolder() != folder { return }
+    const wanted = text.Copy(path)
+    navigateThen(folder, fn() void capture($wanted, rename) {
+        const ui = shownUi() else { return }
+        const count = ui.Store.GetNItems()
+        var index u32 = 0
+        while index < count {
+            const item = itemAt(ui.Store, index) else { return }
+            if item.Location == wanted {
+                revealRow(ui, index)
+                if !rename { return }
+                discard sit.AddIdle(200, fn() bool capture($item) {
+                    startInlineRename(item)
+                    false
+                })
+                return
+            }
+            index += 1
+        }
+    })
+}
+
+fn addNewDocumentMenu(menu sinty.ContextMenu) void {
+    const folder = userTemplatesDir()
+    if folder == "" { return }
+    const inner = menu.AddSubmenu(tr("New Document"), "document-new-symbolic")
+    const documents = documentTemplates(folder)
+    documents.Each(fn(index i32, document DocumentTemplate) void capture(inner) {
+        discard index
+        const source = text.Copy(document.Path)
+        inner.AddItem(documentLabel(document.Name), genericIcon(document.Name) + "-symbolic", fn() void capture($source) { createDocument(source) })
+    })
+    if documents.Len() > 0 { inner.AddSeparator() }
+    inner.AddItem(tr("Open Templates Folder"), "folder-templates-symbolic", fn() void capture($folder) {
+        discard makeFolders(folder)
+        navigateUser(folder)
+    })
+}
+
+fn documentLabel(name String) String {
+    const parts = texts.Split(name, 46)
+    const extension = parts.At(parts.Len() - 1)
+    const stem = withoutEnd(name, "." + extension)
+    if stem == "" || parts.Len() < 2 { text.Copy(name) } else { stem }
+}
+
+fn genericIcon(name String) String {
+    const kind = gio.ContentTypeGuess(.Some(text.Copy(name)), .None, 0).Mime
+    const found = gio.ContentTypeGetGenericIconName(kind)
+    if found == "" { "text-x-generic" } else { found }
+}
+
+/// Copies a document template into the folder that is shown.
+fn createDocument(source String) void {
+    const folder = currentPath()
+    if folder == "" { return }
+    const name = uniqueFileName(gio.PathBasename(source), fn(wanted String) EntryKind capture(folder) { lookupIn(folder, wanted) })
+    const target = gio.BuildFilename(folder, name)
+    const from = text.Copy(source)
+    const to = text.Copy(target)
+    discard sinty.RunWithResult<String>(fn() String capture($from, $to) { copyTemplate(from, to) },
+        fn(problem String) void capture($folder, $target, $name) {
+            if problem == "" {
+                revealNewItem(folder, target, true)
+                return
+            }
+            showToast(gio.StrdupPrintf(tr("Couldn't create %s: %s"), [gio.PrintfS(name), gio.PrintfS(problem)]))
+        })
+}
+
+fn copyTemplate(source String, target String) String {
+    match gio.FileCopy(source, target, 0) {
+        Ok(_): ""
+        Err(problem): text.Copy(problem.Message)
+    }
+}
+
+fn saveAsFolderTemplate(folder String) void {
+    const ui = shownUi() else { return }
+    const templates = userTemplatesDir()
+    if templates == "" { return }
+    const name = gio.PathBasename(folder)
+    const question = gio.StrdupPrintf(
+        tr("“%s” becomes a New Folder template. Include its files, or folders only?"), [gio.PrintfS(name)]
+    )
+    const dialog = sinty.NewApplicationConfirmDialog(
+        ui.Host.Application.Native, tr("Save as Folder Template"), "folder-templates", question, tr("Folders Only"), .Suggested
+    )
+    dialog.SetSecondary(tr("Folders and Files"), .Default)
+    dialog.Dialog.Window.SetTransientFor(ui.Window.Window)
+    const source = text.Copy(folder)
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture($source, $templates, $name) {
+        if response == .Cancel { return }
+        const withFiles = response == .Secondary
+        const from = text.Copy(source)
+        const into = text.Copy(templates)
+        const shown = text.Copy(name)
+        discard sinty.RunWithResult<String>(fn() String capture($from, $into, withFiles) {
+            match saveTemplate(from, into, withFiles) {
+                Ok(_): ""
+                Err(problem): text.Copy(problem.Message)
+            }
+        }, fn(problem String) void capture($shown) {
+            if problem == "" {
+                showToast(gio.StrdupPrintf(tr("Saved “%s” as a folder template"), [gio.PrintfS(shown)]))
+                return
+            }
+            showToast(gio.StrdupPrintf(tr("Couldn't save the template: %s"), [gio.PrintfS(problem)]))
+        })
+    })
+    dialog.Present()
+}
+
+fn showContextMenu(widget sit.Widget, item FileItem, x f64, y f64) void {
+    const menu = sinty.NewContextMenu(widget)
+    if x >= 0.0 && y >= 0.0 { pointMenu(menu, x, y) }
+    if inTrash() { addTrashItems(menu, item) } else { addFileItems(menu, widget, item) }
+    addLinuxItems(menu, item)
+    menu.AddSeparator()
+    const shown = item.Clone()
+    menu.AddItem("Properties", "document-properties-symbolic", fn() void capture($shown) { showProperties(.Some(shown.Clone())) })
+    menu.Popup()
+}
+
+fn restoreTrashed(item FileItem) String {
+    const source = realPath(item.Location)
+    if item.OriginalPath == "" { return "" }
+    const stop = concurrent.NewCancellationSource()
+    match gio.FileMove(source, item.OriginalPath, 0, stop.Token(), fn(done i64, total i64) void {
+        discard done
+        discard total
+    }) {
+        Ok(_): {}
+        Err(problem): { return text.Copy(problem.Message) }
+    }
+    const folder = gio.PathDirname(gio.PathDirname(source))
+    discard gio.Unlink(gio.BuildFilename(gio.BuildFilename(folder, "info"), gio.PathBasename(source) + ".trashinfo"))
+    ""
+}
+
+fn addTrashItems(menu sinty.ContextMenu, item FileItem) void {
+    const restored = item.Clone()
+    menu.AddItem("Restore", "edit-undo-symbolic", fn() void capture($restored) {
+        const source = restored.Clone()
+        discard sinty.RunWithResult<String>(fn() String capture($source) { restoreTrashed(source) }, fn(problem String) void {
+            if problem != "" {
+                sit.Warning("singularity-files", "Restore failed: " + problem)
+                return
+            }
+            refreshFolder()
+        })
+    })
+    const dropped = text.Copy(item.Location)
+    menu.AddItem("Delete Permanently", "edit-delete-symbolic", fn() void capture($dropped) {
+        const path = realPath(dropped)
+        discard sinty.RunWithResult<String>(fn() String capture($path) {
+            const stop = concurrent.NewCancellationSource()
+            dropTrashed(path, stop.Token())
+        }, fn(problem String) void {
+            if problem != "" {
+                sit.Warning("singularity-files", "Permanent delete failed: " + problem)
+                return
+            }
+            refreshFolder()
+        })
+    })
+}
+
+fn addFileItems(menu sinty.ContextMenu, widget sit.Widget, item FileItem) void {
+    const opened = item.Clone()
+    menu.AddItem("Open", "document-open-symbolic", fn() void capture($opened) {
+        if opened.IsFolder { navigateUser(opened.Location) } else { launchFile(opened.Location) }
+    })
+    if !item.IsFolder { addPlainFileItems(menu, item) }
+    addPluginItems(menu, item)
+    appendOfflineItem(menu, menuTargetFiles(item))
+    if archiveRootFor(currentPath()) == "" {
+        menu.AddItem(tr("Compress…"), "package-x-generic-symbolic", fn() void { compressSelectedFiles() })
+    }
+    const renamed = item.Clone()
+    menu.AddItem("Rename", "document-edit-symbolic", fn() void capture($renamed) { startInlineRename(renamed) })
+    menu.AddSeparator()
+    const shared = menuTargetFiles(item)
+    menu.AddItem(tr("Share…"), "singularity-share-symbolic", fn() void capture($shared) { shareFiles(shared) })
+    if item.IsFolder && item.Path() != "" { addLiveShareItems(menu, widget, item) }
+    if !menuTargetsFolder(item) {
+        const linked = menuTargetFiles(item)
+        menu.AddItem(tr("Copy Link"), "insert-link-symbolic", fn() void capture($linked) { copyLinkFiles(linked) })
+    }
+    const copied = item.Clone()
+    menu.AddItem("Copy", "edit-copy-symbolic", fn() void capture($copied) { clipboardForMenu(copied, false) })
+    const cut = item.Clone()
+    menu.AddItem("Cut", "edit-cut-symbolic", fn() void capture($cut) {
+        clipboardForMenu(cut, true)
+        refreshFolder()
+    })
+    menu.AddSeparator()
+    const targets = menuTargetFiles(item)
+    if cloudCovers(targets) {
+        menu.AddItem(tr("Delete…"), "edit-delete-symbolic", fn() void capture($targets) {
+            confirmCloudDelete(targets, fn() void { refreshFolder() })
+        })
+    } else {
+        const trashed = text.Copy(item.Location)
+        menu.AddItem("Move to Trash", "user-trash-symbolic", fn() void capture($trashed) {
+            const path = text.Copy(trashed)
+            discard sinty.RunWithResult<String>(fn() String capture($path) {
+                match gio.FileTrash(path) {
+                    Ok(_): ""
+                    Err(problem): text.Copy(problem.Message)
+                }
+            }, fn(problem String) void {
+                if problem != "" {
+                    sit.Warning("singularity-files", "Trash failed: " + problem)
+                    return
+                }
+                refreshFolder()
+            })
+        })
+    }
+    if item.IsFolder && item.Path() != "" { addFolderItems(menu, item.Path()) }
+}
+
+fn addFolderItems(menu sinty.ContextMenu, path String) void {
+    menu.AddSeparator()
+    const folder = text.Copy(path)
+    if isBookmarked(path) {
+        menu.AddItem("Remove from Bookmarks", "user-bookmarks-symbolic", fn() void capture($folder) { removeBookmark(folder) })
+    } else {
+        menu.AddItem("Add to Bookmarks", "bookmark-new-symbolic", fn() void capture($folder) { addBookmark(folder) })
+    }
+    const source = text.Copy(path)
+    menu.AddItem(tr("Save as Folder Template…"), "folder-templates-symbolic", fn() void capture($source) { saveAsFolderTemplate(source) })
+}
+
+fn addPlainFileItems(menu sinty.ContextMenu, item FileItem) void {
+    if isArchiveItem(item) {
+        const opened = item.Clone()
+        menu.AddItem(tr("Open as Folder"), "folder-open-symbolic", fn() void capture($opened) { openArchiveAsFolder(opened) })
+        const here = item.Clone()
+        menu.AddItem(tr("Extract Here"), "package-x-generic-symbolic", fn() void capture($here) { extractArchiveHere(here) })
+        const into = item.Clone()
+        menu.AddItem(tr("Extract To…"), "folder-download-symbolic", fn() void capture($into) { extractArchiveTo(into) })
+        menu.AddSeparator()
+    }
+    if isDiskImage(item) {
+        addLauncher(menu, "dev.sinty.drivewriter.desktop", tr("Write to USB Drive…"), "drive-removable-media-symbolic", item)
+        addLauncher(menu, "dev.sinty.machines.desktop", tr("Try in a Virtual Machine"), "computer-symbolic", item)
+        menu.AddSeparator()
+    }
+    const chosen = text.Copy(item.Location)
+    menu.AddItem(tr("Open With…"), "preferences-other-symbolic", fn() void capture($chosen) { openFileWith(chosen) })
+    if isRunnable(item) {
+        const program = item.Clone()
+        menu.AddItem("Run as Program", "system-run-symbolic", fn() void capture($program) { runProgram(program) })
+    }
+    if text.StartsWith(item.ContentType, "image/") {
+        const picture = item.Uri()
+        menu.AddItem("Set as Wallpaper", "preferences-desktop-wallpaper-symbolic", fn() void capture($picture) {
+            const settings = sinty.SafeSettings("dev.sinty.desktop") else { return }
+            discard settings.SetString("background-picture-uri", picture)
+        })
+    }
+}
+
+/// Adds an entry that opens the file in another application, when that application is installed.
+fn addLauncher(menu sinty.ContextMenu, id String, label String, iconName String, item FileItem) void {
+    if !gio.NewDesktopAppInfo(id).IsSome() { return }
+    const program = text.Copy(id)
+    const uri = item.Uri()
+    menu.AddItem(label, iconName, fn() void capture($program, $uri) {
+        const problem = sinty.LaunchDesktopAppWithUri(program, uri)
+        if problem != "" { sit.Warning("singularity-files", "Launch " + program + " failed: " + problem) }
+    })
+}
+
+fn addPluginItems(menu sinty.ContextMenu, item FileItem) void {
+    const selected = selectedItems()
+    var types = texts.NewList()
+    const files = menuTargetFiles(item)
+    if locationsOf(selected).Contains(item.Location) {
+        selected.Each(fn(index i32, one FileItem) void capture(&types) {
+            discard index
+            types.Append(text.Copy(one.ContentType))
+        })
+    } else {
+        types.Append(text.Copy(item.ContentType))
+    }
+    const found = pluginActionsFor(types)
+    if found.IsEmpty() { return }
+    menu.AddSeparator()
+    const uris = urisOf(files)
+    found.Each(fn(index i32, plugin sinty.FileAction) void capture(menu, uris) {
+        discard index
+        const chosen = plugin.Clone()
+        const targets = uris.Copy()
+        menu.AddItem(plugin.Label, plugin.IconName, fn() void capture($chosen, $targets) { chosen.Activate(targets) })
+    })
+    menu.AddSeparator()
+}
+
+fn addLinuxItems(menu sinty.ContextMenu, item FileItem) void {
+    const target = ushShareTarget(item)
+    if target == "" { return }
+    menu.AddSeparator()
+    const trusted = ushIsDirTrusted(target)
+    const path = text.Copy(target)
+    menu.AddItem(if trusted { "Stop sharing with Linux" } else { "Share with Linux" }, "drive-harddisk-symbolic",
+        fn() void capture($path, trusted) { ushSetDirShared(path, !trusted) })
+    if ushDevHome() == "" { return }
+    const known = ushIsDevDirTrusted(target)
+    const place = text.Copy(target)
+    const label = if known { "Stop sharing with the developer shell" } else { "Share with the developer shell" }
+    menu.AddItem(label, "applications-engineering-symbolic", fn() void capture($place, known) { ushSetDevDirShared(place, !known) })
+}
+
+fn showColumnMenu(widget sit.Widget, x f64, y f64) void {
+    const columns = columnsOfList() else { return }
+    const popover = sit.NewPopover()
+    popover.SetParent(widget)
+    popover.SetHasArrow(false)
+    popover.SetPointingTo(.Some(sit.Rectangle { X = i32.Truncate(x) Y = i32.Truncate(y) Width = 1 Height = 1 }))
+    const box = sit.NewBox(.Vertical, 4)
+    box.SetMarginTop(6)
+    box.SetMarginBottom(6)
+    box.SetMarginStart(8)
+    box.SetMarginEnd(8)
+    const label = sit.NewLabel(tr("Show columns"))
+    label.SetHalign(.Start)
+    label.AddCssClass("caption")
+    label.SetMarginBottom(4)
+    box.Append(label)
+    addColumnCheck(box, "Author", columns.author)
+    addColumnCheck(box, "Size", columns.size)
+    addColumnCheck(box, "Type", columns.kind)
+    addColumnCheck(box, "Modified", columns.modified)
+    popover.SetChild(box)
+    releaseOnClose(popover)
+    popover.Popup()
+}
+
+fn addColumnCheck(box sit.Box, title String, column sit.ColumnViewColumn) void {
+    const check = sit.NewCheckButtonWithLabel(title)
+    check.SetActive(column.GetVisible())
+    discard check.OnToggled(fn() void capture(check, column) { column.SetVisible(check.GetActive()) })
+    box.Append(check)
+}
+
+fn releaseOnClose(popover sit.Popover) void {
+    discard popover.OnClosed(fn() void capture(popover) {
+        discard sit.AddIdle(200, fn() bool capture(popover) {
+            popover.Unparent()
+            false
+        })
+    })
+}

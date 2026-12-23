@@ -1,0 +1,287 @@
+package main
+
+import sinty.collections as col
+import sinty.system as system
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.format
+import std.text
+import texts
+
+/// What a view lists: a folder and how its rows are ordered.
+struct ListingRequest {
+    Location String
+    ShowHidden bool
+    Method String
+    Ascending bool
+    Search String
+    /// The folders that stand in for a folder of the same name here.
+    Shared texts.List
+}
+
+struct Listing {
+    Readable bool
+    Problem String
+    Items col.Vec<FileItem>
+}
+
+fn copyRequest(request ListingRequest) ListingRequest {
+    ListingRequest {
+        Location = text.Copy(request.Location) ShowHidden = request.ShowHidden Method = text.Copy(request.Method)
+        Ascending = request.Ascending Search = text.Copy(request.Search) Shared = request.Shared.Copy()
+    }
+}
+
+extern c fn nativeUserId() u32 as geteuid
+
+fn personId() u32 {
+    // SAFETY: geteuid takes nothing and cannot fail.
+    unsafe { nativeUserId() }
+}
+
+fn homeTrash() String { gio.BuildFilename(gio.XdgUserDataDir(), "Trash") }
+
+/// Turns a name in the trash into the path that holds it, and keeps any other path.
+fn realPath(location String) String {
+    if !isAddress(location) return text.Copy(location)
+    if !text.StartsWith(location, "trash:///") return ""
+    const inside = texts.Slice(location, 9, text.ByteLen(location))
+    if inside == "" return ""
+    const plain = gio.UriUnescape(inside, "", false) else { return "" }
+    if text.StartsWith(plain, "\\") {
+        const parts = texts.Split(plain, 47)
+        const top = texts.Replace(parts.At(0), "\\", "/")
+        return top + texts.Slice(plain, text.ByteLen(parts.At(0)), text.ByteLen(plain))
+    }
+    gio.BuildFilename(gio.BuildFilename(homeTrash(), "files"), plain)
+}
+
+fn realPaths(locations texts.List) texts.List {
+    var paths = texts.NewList()
+    var index = 0
+    while index < locations.Len() {
+        const path = realPath(locations.At(index))
+        index += 1
+        if path != "" { paths.Append(text.Copy(path)) }
+    }
+    paths
+}
+
+/// The trash folders of the person: the one at home and one for each mounted disk that has it.
+fn trashFolders() texts.List {
+    var folders = texts.NewList()
+    folders.Append(homeTrash())
+    const uid = format.U32(personId())
+    gio.UnixMounts().Each(fn(index i32, mount gio.UnixMountEntry) void capture(&folders, uid) {
+        discard index
+        if mount.IsSystemInternal() return
+        const shared = gio.BuildFilename(gio.BuildFilename(mount.MountPath, ".Trash"), uid)
+        if isRealDir(shared) { folders.Append(text.Copy(shared)) }
+        const own_ = gio.BuildFilename(mount.MountPath, ".Trash-" + uid)
+        if isRealDir(own_) { folders.Append(text.Copy(own_)) }
+    })
+    folders
+}
+
+/// Reads where a file was before it went to the trash.
+fn originalPath(folder String, name String) String {
+    const record = gio.BuildFilename(gio.BuildFilename(folder, "info"), name + ".trashinfo")
+    const content = gio.ReadTextFile(record, 65536) else { return "" }
+    const lines = texts.Split(content, 10)
+    var index = 0
+    while index < lines.Len() {
+        const line = lines.At(index)
+        index += 1
+        if !text.StartsWith(line, "Path=") continue
+        const path = gio.UriUnescape(texts.Trim(texts.Slice(line, 5, text.ByteLen(line))), "", false) else { return "" }
+        if text.StartsWith(path, "/") return path
+        if text.EndsWith(folder, "/Trash") return gio.BuildFilename(gio.XdgUserDataDir(), path)
+        const above = gio.PathDirname(folder)
+        if gio.PathBasename(above) == ".Trash" return gio.BuildFilename(gio.PathDirname(above), path)
+        return gio.BuildFilename(above, path)
+    }
+    ""
+}
+
+fn trashAddress(folder String, name String) String {
+    if folder == homeTrash() return "trash:///" + gio.UriEscapeString(name, "", true)
+    const whole = gio.BuildFilename(gio.BuildFilename(folder, "files"), name)
+    "trash:///" + gio.UriEscapeString(texts.Replace(whole, "/", "\\"), "", true)
+}
+
+fn listTrash() col.Vec<FileItem> {
+    var items = col.NewVec<FileItem>()
+    const folders = trashFolders()
+    var index = 0
+    while index < folders.Len() {
+        const folder = folders.At(index)
+        index += 1
+        const files = gio.BuildFilename(folder, "files")
+        const names = folderNames(files) else { continue }
+        var at = 0
+        while at < names.Len() {
+            const name = names.At(at)
+            at += 1
+            const found = readItem(gio.BuildFilename(files, name)) else { continue }
+            var item = found
+            item.Location = trashAddress(folder, name)
+            item.OriginalPath = originalPath(folder, name)
+            if item.OriginalPath != "" { item.Name = gio.PathBasename(item.OriginalPath) }
+            items.Push($item)
+        }
+    }
+    items
+}
+
+/// Tells whether anything is in the trash.
+fn trashIsFull() bool {
+    const folders = trashFolders()
+    var index = 0
+    while index < folders.Len() {
+        const folder = folders.At(index)
+        index += 1
+        const names = folderNames(gio.BuildFilename(folder, "files")) else { continue }
+        if names.Len() > 0 return true
+    }
+    false
+}
+
+/// The names a folder asks to hide in its .hidden file.
+fn hiddenNames(folder String) texts.List {
+    const content = gio.ReadTextFile(gio.BuildFilename(folder, ".hidden"), 1048576) else { return texts.NewList() }
+    texts.Split(content, 10)
+}
+
+/// Reads the rows of a folder and calls early once, with the first ones, when there are many.
+fn listFolder(request ListingRequest, stop concurrent.Cancellation, early fn(col.Vec<FileItem>) void) Listing {
+    if request.Location == "trash://" || request.Location == "trash:///" {
+        var trashed = listTrash()
+        arrange(&trashed, request)
+        return Listing { Readable = true Problem = "" Items = trashed }
+    }
+    const folder = realPath(request.Location)
+    var items = col.NewVec<FileItem>()
+    const names = folderNames(folder) else {
+        return Listing { Readable = false Problem = folderProblem(folder) Items = items }
+    }
+    const hidden = hiddenNames(folder)
+    const inside = isAddress(request.Location)
+    var told = false
+    var index = 0
+    while index < names.Len() {
+        if stop.IsRequested() return Listing { Readable = false Problem = "" Items = items }
+        const name = names.At(index)
+        index += 1
+        if !request.ShowHidden && (text.StartsWith(name, ".") || hidden.Contains(name)) continue
+        if shadowed(request.Shared, name) continue
+        const found = readItem(gio.BuildFilename(folder, name)) else { continue }
+        var item = found
+        if inside { item.Location = joined(request.Location, name) }
+        items.Push($item)
+        if !told && items.Len() >= 20 && index % 50 == 0 {
+            told = true
+            var first = col.CloneVec<FileItem>(items)
+            arrange(&first, request)
+            early(first)
+        }
+    }
+    index = 0
+    while index < request.Shared.Len() {
+        match readItem(request.Shared.At(index)) {
+            Some(item): items.Push($item)
+            None: {}
+        }
+        index += 1
+    }
+    arrange(&items, request)
+    Listing { Readable = true Problem = "" Items = items }
+}
+
+fn joined(location String, name String) String { withoutEnd(location, "/") + "/" + gio.UriEscapeString(name, "", true) }
+
+fn shadowed(folders texts.List, name String) bool {
+    var index = 0
+    while index < folders.Len() {
+        if gio.PathBasename(folders.At(index)) == name return true
+        index += 1
+    }
+    false
+}
+
+fn folderProblem(folder String) String {
+    match gio.Stat(folder) {
+        Ok(info): if modeIsDir(info.Mode) { gio.Strerror(13) } else { gio.Strerror(20) }
+        Err(code): gio.Strerror(code)
+    }
+}
+
+/// Puts folders first, orders the rows and keeps the ones a search asks for.
+fn arrange(&items col.Vec<FileItem>, request ListingRequest) void {
+    const method = text.Copy(request.Method)
+    const ascending = request.Ascending
+    items.Sort(fn(a FileItem, b FileItem) i32 capture(method, ascending) { compareItems(a, b, method, ascending) })
+    if request.Search == "" return
+    const wanted = gio.Utf8Strdown(request.Search)
+    var index = items.Len() - 1
+    while index >= 0 {
+        var keep = false
+        items.Visit(index, fn(item FileItem) void capture(&keep, wanted) { keep = text.Contains(gio.Utf8Strdown(item.Name), wanted) })
+        if !keep { discard items.RemoveAt(index) }
+        index -= 1
+    }
+}
+
+fn compareItems(a FileItem, b FileItem, method String, ascending bool) i32 {
+    if a.IsFolder && !b.IsFolder return -1
+    if !a.IsFolder && b.IsFolder return 1
+    var order = 0
+    if method == "size" { order = compareNumbers(a.Size, b.Size) }
+    if method == "type" { order = gio.Utf8Collate(a.ContentType, b.ContentType) }
+    if method == "date" { order = compareNumbers(a.Modified, b.Modified) }
+    if method != "size" && method != "type" && method != "date" { order = gio.Utf8Collate(a.Name, b.Name) }
+    if ascending { order } else { -order }
+}
+
+fn compareNumbers(a i64, b i64) i32 {
+    if a < b return -1
+    if a > b return 1
+    0
+}
+
+/// The newest files the person opened, at most fifty-one.
+fn listRecent() col.Vec<FileItem> {
+    var items = col.NewVec<FileItem>()
+    const manager = sit.RecentManagerGetDefault() else { return items }
+    var found = col.NewVec<recentEntry>()
+    manager.GetItems().Each(fn(index i32, info sit.RecentInfo) void capture(&found) {
+        discard index
+        if !info.Exists() return
+        found.Push(recentEntry { Uri = info.GetUri() Modified = info.GetModifiedUnix() })
+    })
+    found.Sort(fn(a recentEntry, b recentEntry) i32 { compareNumbers(b.Modified, a.Modified) })
+    found.Each(fn(index i32, entry recentEntry) void capture(&items) {
+        discard index
+        if items.Len() > 50 return
+        const path = gio.FileUriPath(entry.Uri) else { return }
+        match readItem(path) {
+            Some(item): items.Push($item)
+            None: {}
+        }
+    })
+    items
+}
+
+struct recentEntry {
+    Uri String
+    Modified i64
+}
+
+/// The row that opens the dialog to reach a server.
+fn connectServerItem() FileItem {
+    FileItem {
+        Key = 0 Location = "x-singularity://connect-to-server" Name = tr("Connect to Server") IsFolder = false IsLink = false
+        HasSize = false Size = 0 Modified = 0 ContentType = "" Owner = "" IconName = "network-server" OriginalPath = "" Thumbnail = ""
+        HealthMark = false
+    }
+}

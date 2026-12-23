@@ -1,0 +1,556 @@
+package main
+
+import sinty.collections as col
+import sit.gio as gio
+import std.bytes
+import std.concurrent
+import std.text
+import texts
+
+extern c fn testSymlink(target *const u8, path *const u8) i32 as symlink
+extern c fn testAccess(path *const u8, mode i32) i32 as access
+extern c fn testUid() u32 as getuid
+
+fn linkTo(target String, path String) void {
+    const to = texts.NewCText(target)
+    const at = texts.NewCText(path)
+    // SAFETY: both texts live across the call.
+    unsafe { expect(testSymlink(to.Pointer(), at.Pointer()) == 0) }
+}
+
+fn cannotWrite(path String) bool {
+    const at = texts.NewCText(path)
+    // SAFETY: the text lives across the call.
+    unsafe { return testAccess(at.Pointer(), 2) != 0 || testUid() == 0 }
+}
+
+fn put(path String, content String) void {
+    makeFolders(gio.PathDirname(path)) else problem { panic(problem.Message) }
+    gio.FileSetContents(path, bytes.FromText(content)) else problem { panic(problem.Message) }
+}
+
+fn mixed(count i32, seed u32) own bytes.Bytes {
+    const started = bytes.NewBuilder(16777216) else { panic("no memory") }
+    var builder = started
+    var state = u64.From(seed)
+    var index = 0
+    while index < count {
+        state = (state * 1103515245 + 12345) % 4294967296
+        builder.WriteByte(state / 65536 % 256) else { panic("no memory") }
+        index += 1
+    }
+    const finished = builder.Finish() else { panic("no memory") }
+    finished
+}
+
+fn putMixed(path String, count i32, seed u32) void {
+    makeFolders(gio.PathDirname(path)) else problem { panic(problem.Message) }
+    gio.FileSetContents(path, mixed(count, seed)) else problem { panic(problem.Message) }
+}
+
+fn sumOf(path String) String {
+    const sum = gio.ChecksumFile(.Sha256, path) else { return "missing" }
+    sum
+}
+
+fn projectIn(root String) String {
+    const project = gio.BuildFilename(root, "Project")
+    put(gio.BuildFilename(project, "readme.txt"), "hello archive\n")
+    putMixed(gio.BuildFilename3(project, "data", "blob.bin"), 70000, 7)
+    put(gio.BuildFilename4(project, "data", "deep", "notes.md"), repeated("a", 5000))
+    makeFolders(gio.BuildFilename(project, "empty")) else problem { panic(problem.Message) }
+    linkTo("readme.txt", gio.BuildFilename(project, "link.txt"))
+    project
+}
+
+fn expectSameTree(first String, second String) void {
+    expect(sumOf(gio.BuildFilename(first, "readme.txt")) == sumOf(gio.BuildFilename(second, "readme.txt")))
+    expect(sumOf(gio.BuildFilename3(first, "data", "blob.bin")) == sumOf(gio.BuildFilename3(second, "data", "blob.bin")))
+    expect(sumOf(gio.BuildFilename4(first, "data", "deep", "notes.md")) == sumOf(gio.BuildFilename4(second, "data", "deep", "notes.md")))
+    expect(isRealDir(gio.BuildFilename(second, "empty")))
+    const target = gio.FileReadLink(gio.BuildFilename(second, "link.txt")) else { panic("the link is missing") }
+    expect(target == "readme.txt")
+}
+
+fn oneSource(path String) texts.List {
+    var list = texts.NewList()
+    list.Append(path)
+    list
+}
+
+fn pack(source String, output String, kind ArchiveKind, level CompressionLevel) ArchiveCreator {
+    var creator = newArchiveCreator(oneSource(source), output)
+    creator.Kind = kind
+    creator.Level = level
+    creator.Run() else problem { panic(archiveErrorText(problem)) }
+    creator
+}
+
+fn unpack(&extractor ArchiveExtractor) void { extractor.Run() else problem { panic(archiveErrorText(problem)) } }
+
+fn listed(path String) ArchiveListing {
+    const listing = listArchive(path, .None, .None) else problem { panic(archiveErrorText(problem)) }
+    listing
+}
+
+test "kinds are told from names" {
+    expect(archiveKindFromName("a.zip") == .Zip)
+    expect(archiveKindFromName("A.TAR.GZ") == .TarGz)
+    expect(archiveKindFromName("a.tgz") == .TarGz)
+    expect(archiveKindFromName("a.tar.zst") == .TarZst)
+    expect(archiveKindFromName("a.7z") == .SevenZip)
+    expect(archiveKindFromName("a.rar") == .Rar)
+    expect(archiveKindFromName("a.iso") == .Iso)
+    expect(archiveKindFromName("a.txt.gz") == .CompressedFile)
+    expect(archiveKindFromName("a.zip.001") == .Zip)
+    expect(archiveKindFromName("a.txt") == .Unknown)
+    expect(archiveStem("Photos.tar.gz") == "Photos")
+    expect(archiveStem("Photos.zip.001") == "Photos")
+    expect(archiveStem("v1.2.zip") == "v1.2")
+    expect(splitFirstVolume("x.7z.001") == "x.7z")
+    expect(splitFirstVolume("x.7z") == "")
+}
+
+fn bytesOf(values String) own bytes.Bytes {
+    const started = bytes.NewBuilder(65536) else { panic("no memory") }
+    var builder = started
+    const parts = texts.Split(values, 32)
+    var index = 0
+    while index < parts.Len() {
+        const value = texts.ParseUnsigned(parts.At(index), 16) else { panic("bad byte") }
+        builder.WriteByte(value) else { panic("no memory") }
+        index += 1
+    }
+    const finished = builder.Finish() else { panic("no memory") }
+    finished
+}
+
+fn magicOf(values String, name String) ArchiveKind {
+    const head = bytesOf(values)
+    archiveKindFromMagic(head, name)
+}
+
+test "kinds are told from the first bytes" {
+    expect(magicOf("50 4b 3 4 0", "noext") == .Zip)
+    expect(magicOf("37 7a bc af 27 1c", "x.bin") == .SevenZip)
+    expect(magicOf("52 61 72 21 1a 7 0", "x") == .Rar)
+    expect(magicOf("1f 8b 8", "x.tar.gz") == .TarGz)
+    expect(magicOf("1f 8b 8", "x.gz") == .CompressedFile)
+    expect(magicOf("fd 37 7a 58 5a 0", "x.txz") == .TarXz)
+    expect(magicOf("28 b5 2f fd", "x.tar.zst") == .TarZst)
+    expect(magicOf(repeated("0 ", 257) + "75 73 74 61 72", "renamed.dat") == .Tar)
+    expect(magicOf(repeated("0 ", 32769) + "43 44 30 30 31", "disc.img") == .Iso)
+    expect(magicOf("68 69", "x.zip") == .Zip)
+}
+
+fn cleaned(path String) String {
+    const found = sanitizeEntry(path) else { return "refused" }
+    found
+}
+
+test "paths that leave the folder are refused" {
+    expect(cleaned("a/b.txt") == "a/b.txt")
+    expect(cleaned("./a//b/./c") == "a/b/c")
+    expect(cleaned("dir/") == "dir")
+    expect(cleaned("../evil") == "refused")
+    expect(cleaned("a/../../evil") == "refused")
+    expect(cleaned("a/../b") == "refused")
+    expect(cleaned("/etc/passwd") == "refused")
+    expect(cleaned("C:\\Windows\\x") == "refused")
+    expect(cleaned("a\\..\\..\\x") == "refused")
+    expect(cleaned("") == "refused")
+    expect(cleaned("./") == "refused")
+    expect(cleaned("a:b.txt") == "a:b.txt")
+    expect(linkStaysInside("a/link", "../b.txt"))
+    expect(linkStaysInside("link", "sub/x"))
+    expect(!linkStaysInside("link", "../x"))
+    expect(!linkStaysInside("a/link", "../../x"))
+    expect(!linkStaysInside("a/link", "/etc/passwd"))
+    expect(!linkStaysInside("a/link", ""))
+}
+
+test "options follow the kind and the level" {
+    expect(archiveOptions(.Zip, .Store, false) == "zip:compression=store")
+    expect(archiveOptions(.Zip, .Best, true) == "zip:compression=deflate,zip:compression-level=9,zip:encryption=aes256")
+    expect(archiveOptions(.SevenZip, .Fast, false) == "7zip:compression=lzma2,7zip:compression-level=1")
+    expect(archiveOptions(.TarZst, .Best, false) == "zstd:compression-level=19")
+    expect(archiveOptions(.TarGz, .Normal, false) == "gzip:compression-level=6")
+    expect(archiveOptions(.Tar, .Normal, false) == "")
+    expect(!ArchiveKind.Tar.HasLevels())
+    expect(ArchiveKind.Zip.CanStore() && !ArchiveKind.TarXz.CanStore())
+    expect(!ArchiveKind.Rar.CanWrite() && !ArchiveKind.Iso.CanWrite())
+    expect(!supportsEncryption(.SevenZip))
+    expect(ratioText(25, 100) == "25% of the original size, 75% saved")
+    expect(ratioText(120, 100) == "120% of the original size")
+    expect(ratioText(10, 0) == "")
+}
+
+fn roundTrip(kind ArchiveKind, level CompressionLevel) void {
+    const root = scratchFolder("archive-")
+    const source = projectIn(root)
+    const archive = gio.BuildFilename(root, "packed" + kind.Extension())
+    const creator = pack(source, archive, kind, level)
+    expect(creator.DoneBytes == creator.TotalBytes)
+    expect(detectArchive(archive) == kind)
+    const listing = listed(archive)
+    expect(listing.Kind == kind)
+    expect(listing.Files == 4)
+    expect(listing.Folders == 4)
+    expect(listing.Uncompressed == 75014)
+    expect(texts.Join(listing.TopLevel(), "|") == "Project")
+    const target = gio.BuildFilename(root, "out")
+    var extractor = newArchiveExtractor(archive, target)
+    unpack(&extractor)
+    expect(extractor.Rejected == 0)
+    expect(extractor.Files == 4)
+    expectSameTree(source, gio.BuildFilename(target, "Project"))
+    removeTree(root)
+}
+
+test "every kind that can be written is read back the same" {
+    const kinds = [ArchiveKind.Zip, ArchiveKind.SevenZip, ArchiveKind.Tar, ArchiveKind.TarGz, ArchiveKind.TarBz2, ArchiveKind.TarXz, ArchiveKind.TarZst]
+    var index usize = 0
+    while index < 7 {
+        expect(supportsWriting(kinds[index]))
+        roundTrip(kinds[index], .Normal)
+        index += 1
+    }
+    roundTrip(.Zip, .Store)
+    roundTrip(.SevenZip, .Best)
+    roundTrip(.TarZst, .Fast)
+}
+
+test "a higher level makes a smaller archive" {
+    const root = scratchFolder("archive-")
+    const source = gio.BuildFilename(root, "text.txt")
+    put(source, repeated("z", 200000))
+    discard pack(source, gio.BuildFilename(root, "l0.zip"), .Zip, .Store)
+    discard pack(source, gio.BuildFilename(root, "l1.zip"), .Zip, .Best)
+    expect(archiveInputSize(gio.BuildFilename(root, "l0.zip")) > 200000)
+    expect(archiveInputSize(gio.BuildFilename(root, "l1.zip")) < 5000)
+    removeTree(root)
+}
+
+struct askedCount {
+    asked i32
+    retried bool
+}
+
+@threadlocal
+var passwordCount askedCount = askedCount { asked = 0 retried = false }
+
+test "a protected archive asks for its password" {
+    if !supportsEncryption(.Zip) return
+    const root = scratchFolder("archive-")
+    const source = projectIn(root)
+    const archive = gio.BuildFilename(root, "secret.zip")
+    var creator = newArchiveCreator(oneSource(source), archive)
+    creator.Password = "correct horse"
+    creator.Run() else problem { panic(archiveErrorText(problem)) }
+    expect(listed(archive).Encrypted)
+
+    var asking = newArchiveExtractor(archive, gio.BuildFilename(root, "one"))
+    asking.SetPasswordProvider(fn(retry bool) Option<String> {
+        const turn = passwordCount.Edit(fn(&count askedCount) i32 capture(retry) {
+            count.asked += 1
+            if retry { count.retried = true }
+            count.asked
+        })
+        .Some(if turn == 1 { "wrong" } else { "correct horse" })
+    })
+    unpack(&asking)
+    passwordCount.Edit(fn(&count askedCount) void {
+        expect(count.asked >= 2)
+        expect(count.retried)
+    })
+    expectSameTree(source, gio.BuildFilename3(root, "one", "Project"))
+
+    var refused = newArchiveExtractor(archive, gio.BuildFilename(root, "two"))
+    refused.SetPasswordProvider(fn(retry bool) Option<String> {
+        discard retry
+        .None
+    })
+    expect(endedCancelled(refused.Run()))
+
+    var known = newArchiveExtractor(archive, gio.BuildFilename(root, "three"))
+    known.Password = .Some("correct horse")
+    unpack(&known)
+    expectSameTree(source, gio.BuildFilename3(root, "three", "Project"))
+    removeTree(root)
+}
+
+fn endedCancelled(outcome Result<void, ArchiveError>) bool {
+    match outcome {
+        Ok: false
+        Err(problem): match problem {
+            Cancelled(_): true
+            _: false
+        }
+    }
+}
+
+fn conflictArchive(root String) String {
+    const first = gio.BuildFilename3(root, "src", "a.txt")
+    const second = gio.BuildFilename3(root, "src", "b.txt")
+    put(first, "from archive")
+    put(second, "second")
+    const archive = gio.BuildFilename(root, "c.zip")
+    var sources = oneSource(first)
+    sources.Append(second)
+    var creator = newArchiveCreator($sources, archive)
+    creator.Run() else problem { panic(archiveErrorText(problem)) }
+    archive
+}
+
+fn answering(choice ExtractChoice, name String) fn(ArchiveEntryInfo, String) ExtractAnswer {
+    const wanted = text.Copy(name)
+    fn(entry ArchiveEntryInfo, target String) ExtractAnswer capture(choice, $wanted) {
+        expect(entry.Path == "a.txt")
+        expect(gio.PathBasename(target) == "a.txt")
+        ExtractAnswer { Choice = choice NewName = text.Copy(wanted) }
+    }
+}
+
+test "files that exist are handled as asked" {
+    const root = scratchFolder("archive-")
+    const archive = conflictArchive(root)
+
+    const skipDir = gio.BuildFilename(root, "skip")
+    put(gio.BuildFilename(skipDir, "a.txt"), "already here")
+    var skipping = newArchiveExtractor(archive, skipDir)
+    skipping.UseTrash = false
+    skipping.SetResolver(answering(.Skip, ""))
+    unpack(&skipping)
+    expect(skipping.Skipped == 1)
+    expect(readText(gio.BuildFilename(skipDir, "a.txt")) == "already here")
+    expect(readText(gio.BuildFilename(skipDir, "b.txt")) == "second")
+
+    const bothDir = gio.BuildFilename(root, "both")
+    put(gio.BuildFilename(bothDir, "a.txt"), "already here")
+    var keeping = newArchiveExtractor(archive, bothDir)
+    keeping.UseTrash = false
+    keeping.SetResolver(answering(.KeepBoth, ""))
+    unpack(&keeping)
+    expect(readText(gio.BuildFilename(bothDir, "a.txt")) == "already here")
+    expect(readText(gio.BuildFilename(bothDir, "a (2).txt")) == "from archive")
+
+    const replaceDir = gio.BuildFilename(root, "replace")
+    put(gio.BuildFilename(replaceDir, "a.txt"), "already here")
+    var replacing = newArchiveExtractor(archive, replaceDir)
+    replacing.UseTrash = false
+    replacing.SetResolver(answering(.Replace, ""))
+    unpack(&replacing)
+    expect(readText(gio.BuildFilename(replaceDir, "a.txt")) == "from archive")
+
+    const namedDir = gio.BuildFilename(root, "named")
+    put(gio.BuildFilename(namedDir, "a.txt"), "already here")
+    var naming = newArchiveExtractor(archive, namedDir)
+    naming.UseTrash = false
+    naming.SetResolver(answering(.KeepBoth, "renamed.txt"))
+    unpack(&naming)
+    expect(readText(gio.BuildFilename(namedDir, "renamed.txt")) == "from archive")
+
+    const stopDir = gio.BuildFilename(root, "stop")
+    put(gio.BuildFilename(stopDir, "a.txt"), "already here")
+    var stopping = newArchiveExtractor(archive, stopDir)
+    stopping.UseTrash = false
+    stopping.SetResolver(answering(.Cancel, ""))
+    expect(endedCancelled(stopping.Run()))
+    expect(readText(gio.BuildFilename(stopDir, "a.txt")) == "already here")
+    removeTree(root)
+}
+
+fn addRaw(writer archiveWriter, path String, kind i32, target String, body String) void {
+    const size = signedSize(text.ByteLen(body))
+    expect(writer.entry(path, kind, target, size, 0, if kind == 1 { 493 } else { 420 }) == 0)
+    if body != "" { expect(writer.writeText(body)) }
+    writer.finish()
+}
+
+test "an archive cannot write outside its folder" {
+    const root = scratchFolder("archive-")
+    const archive = gio.BuildFilename(root, "evil.tar")
+    const writer = newArchiveWriter()
+    expect(writer.format("paxr") == 0)
+    expect(writer.open(archive, 0) == 0)
+    addRaw(writer, "../escaped.txt", 0, "", "bad")
+    addRaw(writer, "/absolute-escape.txt", 0, "", "bad")
+    addRaw(writer, "ok/../../escaped2.txt", 0, "", "bad")
+    addRaw(writer, "outlink", 2, "../../", "")
+    addRaw(writer, "abslink", 2, "/etc", "")
+    addRaw(writer, "outlink/pwned.txt", 0, "", "bad")
+    addRaw(writer, "sub", 1, "", "")
+    addRaw(writer, "sub/fine.txt", 0, "", "good")
+    addRaw(writer, "goodlink", 2, "sub/fine.txt", "")
+    expect(writer.close())
+
+    const target = gio.BuildFilename(root, "dest")
+    var extractor = newArchiveExtractor(archive, target)
+    unpack(&extractor)
+    expect(extractor.Rejected >= 5)
+    expect(!entryExists(gio.BuildFilename(root, "escaped.txt")))
+    expect(!entryExists(gio.BuildFilename(root, "escaped2.txt")))
+    expect(!entryExists("/absolute-escape.txt"))
+    expect(!gio.FileTest(gio.BuildFilename(target, "abslink"), gio.FileTestIsSymlink()))
+    expect(!gio.FileTest(gio.BuildFilename(target, "outlink"), gio.FileTestIsSymlink()))
+    expect(!entryExists(gio.BuildFilename(root, "pwned.txt")))
+    expect(readText(gio.BuildFilename3(target, "sub", "fine.txt")) == "good")
+    expect(gio.FileTest(gio.BuildFilename(target, "goodlink"), gio.FileTestIsSymlink()))
+    removeTree(root)
+}
+
+fn splitTrip(root String, source String, kind ArchiveKind) void {
+    const output = gio.BuildFilename(root, "big" + kind.Extension())
+    var creator = newArchiveCreator(oneSource(source), output)
+    creator.Kind = kind
+    creator.VolumeSize = 16384
+    creator.Run() else problem { panic(archiveErrorText(problem)) }
+    expect(creator.Outputs.Len() >= 4)
+    expect(entryExists(output + ".001"))
+    expect(!entryExists(output))
+    const listing = listed(output + ".001")
+    expect(listing.Volumes == creator.Outputs.Len())
+    expect(listing.Files == 1)
+    const target = gio.BuildFilename(root, "x" + kind.Extension())
+    var extractor = newArchiveExtractor(output + ".001", target)
+    unpack(&extractor)
+    expect(sumOf(gio.BuildFilename(target, "big.bin")) == sumOf(source))
+}
+
+test "volumes are written and read back" {
+    const root = scratchFolder("archive-")
+    const source = gio.BuildFilename(root, "big.bin")
+    putMixed(source, 50000, 3)
+    splitTrip(root, source, .Zip)
+    splitTrip(root, source, .SevenZip)
+    splitTrip(root, source, .TarGz)
+
+    const tiny = gio.BuildFilename(root, "tiny.txt")
+    put(tiny, "tiny")
+    var small = newArchiveCreator(oneSource(tiny), gio.BuildFilename(root, "small.zip"))
+    small.VolumeSize = 1048576
+    small.Run() else problem { panic(archiveErrorText(problem)) }
+    expect(small.Outputs.Len() == 1)
+    expect(entryExists(gio.BuildFilename(root, "small.zip")))
+    removeTree(root)
+}
+
+test "extracting here leaves one folder" {
+    const root = scratchFolder("archive-")
+    const source = projectIn(gio.BuildFilename(root, "src"))
+    const parent = gio.BuildFilename(root, "here")
+    makeFolders(parent) else problem { panic(problem.Message) }
+    const archive = gio.BuildFilename(parent, "Project.tar.gz")
+    discard pack(source, archive, .TarGz, .Normal)
+    const wrapper = extractHereFolder(archive)
+    expect(wrapper == gio.BuildFilename(parent, "Project"))
+    var first = newArchiveExtractor(archive, wrapper)
+    unpack(&first)
+    const flat = flattenSingleChild(wrapper)
+    expect(flat == gio.BuildFilename(parent, "Project"))
+    expectSameTree(source, flat)
+
+    const again = extractHereFolder(archive)
+    expect(again == gio.BuildFilename(parent, "Project (2)"))
+    var second = newArchiveExtractor(archive, again)
+    unpack(&second)
+    expect(flattenSingleChild(again) == again)
+    expectSameTree(source, gio.BuildFilename(again, "Project"))
+
+    const pair = conflictArchive(gio.BuildFilename(root, "loose"))
+    const wide = extractHereFolder(pair)
+    var third = newArchiveExtractor(pair, wide)
+    unpack(&third)
+    expect(flattenSingleChild(wide) == wide)
+    expect(readText(gio.BuildFilename(wide, "b.txt")) == "second")
+    removeTree(root)
+}
+
+test "an archive opened to look at is read only" {
+    const root = scratchFolder("archive-")
+    const source = projectIn(root)
+    const archive = gio.BuildFilename(root, "p.zip")
+    discard pack(source, archive, .Zip, .Normal)
+    const target = gio.BuildFilename(root, "view")
+    var extractor = newArchiveExtractor(archive, target)
+    extractor.ReadOnly = true
+    unpack(&extractor)
+    expect(cannotWrite(gio.BuildFilename3(target, "Project", "readme.txt")))
+    expect(cannotWrite(gio.BuildFilename(target, "Project")))
+    removeTree(target)
+    expect(!entryExists(target))
+    removeTree(root)
+}
+
+test "a single compressed file is extracted" {
+    const root = scratchFolder("archive-")
+    const content = repeated("q", 3000)
+    const packed = gio.BuildFilename(root, "notes.txt.gz")
+    const writer = newArchiveWriter()
+    expect(writer.format("raw") == 0)
+    expect(writer.filter("gzip") == 0)
+    expect(writer.open(packed, 0) == 0)
+    addRaw(writer, "notes.txt", 0, "", content)
+    expect(writer.close())
+    expect(detectArchive(packed) == .CompressedFile)
+    const target = gio.BuildFilename(root, "x")
+    var extractor = newArchiveExtractor(packed, target)
+    unpack(&extractor)
+    expect(readText(gio.BuildFilename(target, "notes.txt")) == content)
+    removeTree(root)
+}
+
+fn fails(archive String, target String) bool {
+    var extractor = newArchiveExtractor(archive, target)
+    match extractor.Run() {
+        Ok: false
+        Err(_): true
+    }
+}
+
+test "a broken archive leaves no new folders" {
+    const root = scratchFolder("archive-")
+    const source = gio.BuildFilename(root, "Project")
+    putMixed(gio.BuildFilename(source, "deep/a/b/big.bin"), 400000, 11)
+    const archive = gio.BuildFilename(root, "project.tar")
+    discard pack(source, archive, .Tar, .Normal)
+    const half = u64.From(archiveInputSize(archive) / 2) else { 0 }
+    const head = gio.FileReadPrefix(archive, half) else problem { panic(problem.Message) }
+    const broken = gio.BuildFilename(root, "broken.tar")
+    gio.FileSetContents(broken, head) else problem { panic(problem.Message) }
+
+    const parent = gio.BuildFilename(root, "out")
+    makeFolders(gio.BuildFilename(parent, "keep")) else problem { panic(problem.Message) }
+    expect(fails(broken, gio.BuildFilename3(parent, "new", "inner")))
+    expect(!entryExists(gio.BuildFilename(parent, "new")))
+    expect(isRealDir(gio.BuildFilename(parent, "keep")))
+
+    const existing = gio.BuildFilename(root, "existing")
+    makeFolders(gio.BuildFilename3(existing, "Project", "old")) else problem { panic(problem.Message) }
+    put(gio.BuildFilename(existing, "note.txt"), "mine")
+    expect(fails(broken, existing))
+    expect(isRealDir(gio.BuildFilename3(existing, "Project", "old")))
+    expect(!entryExists(gio.BuildFilename3(existing, "Project", "deep")))
+    expect(readText(gio.BuildFilename(existing, "note.txt")) == "mine")
+
+    const good = gio.BuildFilename(root, "good")
+    var extractor = newArchiveExtractor(archive, good)
+    unpack(&extractor)
+    expect(entryExists(gio.BuildFilename(good, "Project/deep/a/b/big.bin")))
+    removeTree(root)
+}
+
+test "encryption that is not supported is told apart" {
+    match archiveFailure("Encryption codec not supported", "") {
+        Unsupported(_): {}
+        _: panic("not told apart")
+    }
+    match readFailure("The archive header is encrypted, but currently not supported", true) {
+        Unsupported(_): {}
+        _: panic("not told apart")
+    }
+    match readFailure("Incorrect passphrase", false) {
+        Password(message): expect(message == "Incorrect passphrase")
+        _: panic("not told apart")
+    }
+}

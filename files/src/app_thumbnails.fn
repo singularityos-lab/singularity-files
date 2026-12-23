@@ -1,0 +1,181 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.media as media
+import sinty.system as system
+import sit
+import std.format
+import std.text
+import texts
+
+/// How a picture is shown: which file, at what size and in which image.
+struct pictureJob implements col.Cloner<pictureJob> {
+    image sit.Image
+    spinner Option<sit.Spinner>
+    item u64
+    path String
+    size i32
+    compact bool
+    request u64
+
+    fn Clone(self) pictureJob {
+        pictureJob {
+            image = self.image spinner = self.spinner item = self.item path = text.Copy(self.path) size = self.size compact = self.compact
+            request = self.request
+        }
+    }
+}
+
+struct pictureState {
+    jobs col.Map<pictureJob>
+    frames col.Map<sit.Paintable>
+    order texts.List
+    watched bool
+}
+
+@threadlocal
+var pictures pictureState = pictureState {
+    jobs = col.NewMap<pictureJob>() frames = col.NewMap<sit.Paintable>() order = texts.NewList() watched = false
+}
+
+fn mostFrames() i32 { 400 }
+
+fn rememberFrame(key String, frame sit.Paintable) void {
+    pictures.Edit(fn(&s pictureState) void capture(key, frame) {
+        if !s.frames.Has(key) { s.order.Append(text.Copy(key)) }
+        s.frames.Set(key, frame)
+        while s.order.Len() > mostFrames() {
+            discard s.frames.Remove(s.order.At(0))
+            s.order = s.order.WithoutAt(0)
+        }
+    })
+}
+
+fn rememberedFrame(key String) Option<sit.Paintable> {
+    pictures.With(fn(s pictureState) Option<sit.Paintable> capture(key) {
+        var found Option<sit.Paintable> = .None
+        s.frames.Visit(key, fn(frame sit.Paintable) void capture(&found) { found = .Some(frame) })
+        found
+    })
+}
+
+fn jobOf(name String) Option<pictureJob> {
+    pictures.With(fn(s pictureState) Option<pictureJob> capture(name) { col.Get(s.jobs, name) })
+}
+
+/// Lets go of the picture an image waits for.
+fn releasePicture(image sit.Image) void {
+    const name = sinty.WidgetKey(image)
+    const job = jobOf(name) else { return }
+    if job.request != 0 { media.CancelThumbnail(job.request) }
+    pictures.Edit(fn(&s pictureState) void capture(name) { discard s.jobs.Remove(name) })
+}
+
+fn stopSpinner(spinner Option<sit.Spinner>) void {
+    const shown = spinner else { return }
+    shown.SetSpinning(false)
+    shown.SetVisible(false)
+}
+
+fn pixelsFor(size i32) i32 {
+    const doubled = size * 2
+    if doubled < 48 return 48
+    if doubled > 512 return 512
+    doubled
+}
+
+/// Shows the picture of a file, or its icon until the picture is there.
+fn bindThumbnail(image sit.Image, spinner Option<sit.Spinner>, item FileItem, size i32, compact bool) void {
+    watchPictureTheme()
+    releasePicture(image)
+    image.SetFromGicon($itemIcon(item))
+    stopSpinner(spinner)
+    if !prefs().GetBoolean("show-previews") return
+    const path = item.Path()
+    if path == "" return
+    const cached = item.Thumbnail != ""
+    const plain = system.CanPreviewImage(item.ContentType)
+    if !cached && !plain && !hasVideoThumbnail(item) return
+    const key = frameKey(item, size, compact)
+    match rememberedFrame(key) {
+        Some(frame): {
+            keepJob(image, spinner, item, size, compact)
+            image.SetFromPaintable(frame)
+            return
+        }
+        None: {}
+    }
+    if !cached && plain {
+        match spinner {
+            Some(shown): {
+                image.SetFromIconName("image-loading-symbolic")
+                shown.SetSpinning(true)
+                shown.SetVisible(true)
+            }
+            None: {}
+        }
+    }
+    keepJob(image, spinner, item, size, compact)
+    const name = sinty.WidgetKey(image)
+    const answered = text.Copy(name)
+    const kept = item.Clone()
+    const request = media.LoadThumbnail(path, pixelsFor(size), fn(texture Option<sit.Texture>) void capture($answered, $kept, size, compact) {
+        const job = jobOf(answered) else { return }
+        if job.path != kept.Location return
+        stopSpinner(job.spinner)
+        const picture = texture else {
+            job.image.SetFromGicon($itemIcon(kept))
+            return
+        }
+        const frame = decorateThumbnail(picture, kept.ContentType, kept.Location, compact, size)
+        rememberFrame(frameKey(kept, size, compact), frame)
+        job.image.SetFromPaintable(frame)
+    })
+    pictures.Edit(fn(&s pictureState) void capture(name, request) {
+        discard s.jobs.Edit(name, fn(&job pictureJob) void capture(request) { job.request = request })
+    })
+}
+
+fn frameKey(item FileItem, size i32, compact bool) String {
+    item.Location + "\n" + format.I64(item.Modified) + "\n" + format.I32(pixelsFor(size)) + "\n" + if compact { "c" } else { "f" }
+}
+
+fn keepJob(image sit.Image, spinner Option<sit.Spinner>, item FileItem, size i32, compact bool) void {
+    const name = sinty.WidgetKey(image)
+    var pending Option<pictureJob> = .Some(pictureJob {
+        image = image spinner = spinner item = item.Key path = text.Copy(item.Location) size = size compact = compact request = 0
+    })
+    pictures.Edit(fn(&s pictureState) void capture(name, &pending) {
+        const job = replace pending with .None else { return }
+        s.jobs.Set(name, $job)
+    })
+}
+
+/// Draws the frames again when the theme turns dark or light.
+fn watchPictureTheme() void {
+    const known = pictures.Edit(fn(&s pictureState) bool {
+        const before = s.watched
+        s.watched = true
+        before
+    })
+    if known return
+    discard sit.ThemeOnChanged(fn() void { redrawPictures() })
+}
+
+fn redrawPictures() void {
+    var jobs = col.NewVec<pictureJob>()
+    pictures.Edit(fn(&s pictureState) void capture(&jobs) {
+        s.frames = col.NewMap<sit.Paintable>()
+        s.order = texts.NewList()
+        s.jobs.Each(fn(name String, job pictureJob) void capture(&jobs) {
+            discard name
+            jobs.Push(job.Clone())
+        })
+    })
+    jobs.Each(fn(index i32, job pictureJob) void {
+        discard index
+        const item = itemOf(job.item) else { return }
+        bindThumbnail(job.image, job.spinner, item, job.size, job.compact)
+    })
+}

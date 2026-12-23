@@ -1,0 +1,287 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// The widgets of the window that the rest of the application reaches.
+struct FilesUi {
+    Host sinty.AppHost
+    Window sinty.AppWindow
+    Views sit.Stack
+    Store sit.ListStore
+    Selection sit.MultiSelection
+    Columns sit.ColumnView
+    ListScroll sit.ScrolledWindow
+    Grid sit.GridView
+    GridScroll sit.ScrolledWindow
+    EmptyHolder sit.Box
+    Browser sinty.ColumnBrowser
+    DisksBox sit.FlowBox
+    PathBar sit.Box
+    PathStack sit.Stack
+    PathEntry sit.Entry
+    SearchEntry sit.Entry
+    Completions sit.Popover
+    CompletionList sit.ListBox
+    SearchButton sit.Button
+    BackButton sit.Button
+    ForwardButton sit.Button
+    ShareButton sit.Button
+    EmptyTrashButton sit.Button
+    CountLabel sit.Label
+    OpsRevealer sit.Revealer
+    OpsLabel sit.Label
+    OpsBar sit.ProgressBar
+    ArchiveBanner sinty.Banner
+    SystemBanner sinty.Banner
+    Places sit.Box
+    Bookmarks sit.Box
+    Devices sit.Box
+    NameEntry sit.Entry
+}
+
+/// What the command line of a file chooser asked for.
+struct PickerOptions {
+    Active bool
+    Portal bool
+    Save bool
+    Directory bool
+    Multiple bool
+    Title Option<String>
+    CurrentName Option<String>
+    AcceptLabel Option<String>
+    Parent String
+    Caller String
+}
+
+struct filesState {
+    ui Option<FilesUi>
+    settings Option<gio.Settings>
+    picker PickerOptions
+    folder String
+    search String
+    history texts.List
+    historyAt i32
+    clipboard texts.List
+    clipboardCut bool
+    iconSize i32
+    emptyKey String
+    generation u64
+    monitor Option<gio.FileMonitor>
+    refresh u32
+    startFolder String
+    startArchive String
+    archiveViews col.Map<String>
+    systemBannerHidden bool
+    typed String
+    typedTimer u32
+}
+
+@threadlocal
+var state filesState = filesState {
+    ui = .None settings = .None
+    picker = PickerOptions {
+        Active = false Portal = false Save = false Directory = false Multiple = false Title = .None CurrentName = .None
+        AcceptLabel = .None Parent = "" Caller = ""
+    }
+    folder = "" search = "" history = texts.NewList() historyAt = -1 clipboard = texts.NewList() clipboardCut = false iconSize = 48
+    emptyKey = "" generation = 0 monitor = .None refresh = 0 startFolder = "" startArchive = "" archiveViews = col.NewMap<String>()
+    systemBannerHidden = false typed = "" typedTimer = 0
+}
+
+fn shownUi() Option<FilesUi> { state.With(fn(s filesState) Option<FilesUi> { s.ui }) }
+
+fn keepUi(ui FilesUi) void { state.Edit(fn(&s filesState) void capture(ui) { s.ui = .Some(ui) }) }
+
+fn dropUi() void { state.Edit(fn(&s filesState) void { s.ui = .None }) }
+
+/// The settings of the application.
+fn prefs() gio.Settings {
+    const known = state.With(fn(s filesState) Option<gio.Settings> { sharedSettings(s.settings) })
+    match known {
+        Some(settings): { return settings }
+        None: {}
+    }
+    const settings = gio.NewSettings("dev.sinty.files")
+    const kept = settings.Share()
+    var pending Option<gio.Settings> = .Some($kept)
+    state.Edit(fn(&s filesState) void capture(&pending) { s.settings = replace pending with .None })
+    settings
+}
+
+fn sharedSettings(settings Option<gio.Settings>) Option<gio.Settings> {
+    match settings {
+        Some(found): .Some(found.Share())
+        None: .None
+    }
+}
+
+/// The folder that is shown: a path, an address, or "" when none is.
+fn currentFolder() String { state.With(fn(s filesState) String { text.Copy(s.folder) }) }
+
+fn setCurrentFolder(location String) void { state.Edit(fn(&s filesState) void capture(location) { s.folder = text.Copy(location) }) }
+
+fn currentPath() String {
+    const folder = currentFolder()
+    if isAddress(folder) return ""
+    folder
+}
+
+fn inTrash() bool { text.StartsWith(currentFolder(), "trash://") }
+
+fn currentSearch() String { state.With(fn(s filesState) String { text.Copy(s.search) }) }
+
+fn setCurrentSearch(value String) void { state.Edit(fn(&s filesState) void capture(value) { s.search = text.Copy(value) }) }
+
+fn pickerActive() bool { state.With(fn(s filesState) bool { s.picker.Active }) }
+
+fn pickerFlag(read fn(PickerOptions) bool) bool { state.With(fn(s filesState) bool capture(read) { read(s.picker) }) }
+
+fn isPortal() bool { pickerFlag(fn(p PickerOptions) bool { p.Portal }) }
+
+fn isSaveMode() bool { pickerFlag(fn(p PickerOptions) bool { p.Save }) }
+
+fn isDirectoryMode() bool { pickerFlag(fn(p PickerOptions) bool { p.Directory }) }
+
+fn isMultipleMode() bool { pickerFlag(fn(p PickerOptions) bool { p.Multiple }) }
+
+fn optionText(value Option<String>) Option<String> {
+    match value {
+        Some(found): .Some(text.Copy(found))
+        None: .None
+    }
+}
+
+fn pickerTitle() Option<String> { state.With(fn(s filesState) Option<String> { optionText(s.picker.Title) }) }
+
+fn pickerCurrentName() Option<String> { state.With(fn(s filesState) Option<String> { optionText(s.picker.CurrentName) }) }
+
+fn pickerAcceptLabel() Option<String> { state.With(fn(s filesState) Option<String> { optionText(s.picker.AcceptLabel) }) }
+
+fn portalParent() String { state.With(fn(s filesState) String { text.Copy(s.picker.Parent) }) }
+
+fn portalCaller() String { state.With(fn(s filesState) String { text.Copy(s.picker.Caller) }) }
+
+fn clipboardFiles() texts.List { state.With(fn(s filesState) texts.List { s.clipboard.Copy() }) }
+
+fn clipboardIsCut() bool { state.With(fn(s filesState) bool { s.clipboardCut }) }
+
+fn clipboardHas(location String) bool { state.With(fn(s filesState) bool capture(location) { s.clipboard.Contains(location) }) }
+
+fn keepClipboard(files texts.List, cut bool) void {
+    state.Edit(fn(&s filesState) void capture(files, cut) {
+        s.clipboard = files.Copy()
+        s.clipboardCut = cut
+    })
+}
+
+fn gridIconSize() i32 { state.With(fn(s filesState) i32 { s.iconSize }) }
+
+/// Lists the keys of the rows, in the order they are shown.
+fn storeKeys(store sit.ListStore) col.Vec<u64> {
+    var keys = col.NewVec<u64>()
+    const count = store.GetNItems()
+    var index u32 = 0
+    while index < count {
+        match store.GetItem(index) {
+            Some(item): { keys.Push(keyOf(item)) }
+            None: {}
+        }
+        index += 1
+    }
+    keys
+}
+
+fn keyOf(item sit.ModelItem) u64 {
+    match item {
+        Key(value): value
+        _: 0
+    }
+}
+
+fn itemAt(store sit.ListStore, position u32) Option<FileItem> {
+    const item = store.GetItem(position) else { return .None }
+    itemOf(keyOf(item))
+}
+
+/// The selected items, from the pane in front in the column view and from the shared selection otherwise.
+fn selectedItems() col.Vec<FileItem> {
+    var found = col.NewVec<FileItem>()
+    const ui = shownUi() else { return found }
+    if ui.Views.GetVisibleChildName() == "column" {
+        const picked = columnSelectedItem() else { return found }
+        found.Push($picked)
+        return found
+    }
+    const count = ui.Store.GetNItems()
+    var index u32 = 0
+    while index < count {
+        if ui.Selection.IsSelected(index) {
+            match itemAt(ui.Store, index) {
+                Some(item): found.Push($item)
+                None: {}
+            }
+        }
+        index += 1
+    }
+    found
+}
+
+fn locationsOf(items col.Vec<FileItem>) texts.List {
+    var list = texts.NewList()
+    items.Each(fn(index i32, item FileItem) void capture(&list) {
+        discard index
+        list.Append(text.Copy(item.Location))
+    })
+    list
+}
+
+fn selectedLocations() texts.List { locationsOf(selectedItems()) }
+
+fn hasFolder(items col.Vec<FileItem>) bool {
+    var found = false
+    items.Each(fn(index i32, item FileItem) void capture(&found) {
+        discard index
+        found = found || item.IsFolder
+    })
+    found
+}
+
+/// The files a context menu acts on: the whole selection when the row is part of it.
+fn menuTargetFiles(item FileItem) texts.List {
+    const selected = selectedLocations()
+    if selected.Contains(item.Location) return selected
+    var one = texts.NewList()
+    one.Append(text.Copy(item.Location))
+    one
+}
+
+fn menuTargetsFolder(item FileItem) bool {
+    const selected = selectedItems()
+    if locationsOf(selected).Contains(item.Location) return hasFolder(selected)
+    item.IsFolder
+}
+
+fn urisOf(locations texts.List) texts.List {
+    var uris = texts.NewList()
+    var index = 0
+    while index < locations.Len() {
+        uris.Append(locationUri(locations.At(index)))
+        index += 1
+    }
+    uris
+}
+
+fn showToast(message String) void {
+    const ui = shownUi() else { return }
+    ui.Window.AddToast(sinty.NewToast(message))
+}
+
+fn nativeWindow() Option<sit.Window> {
+    const ui = shownUi() else { return .None }
+    .Some(ui.Window.Window)
+}

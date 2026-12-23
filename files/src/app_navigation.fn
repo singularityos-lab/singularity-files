@@ -1,0 +1,719 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.concurrent
+import std.text
+import texts
+
+@threadlocal
+var navigationStop Option<concurrent.CancellationSource> = .None
+
+@threadlocal
+var openedGeneration u64 = 0
+
+fn nextGeneration() u64 {
+    stopListing()
+    state.Edit(fn(&s filesState) u64 {
+        s.generation += 1
+        s.generation
+    })
+}
+
+fn currentGeneration() u64 { state.With(fn(s filesState) u64 { s.generation }) }
+
+fn stopListing() void {
+    const running = navigationStop.Edit(fn(&stop Option<concurrent.CancellationSource>) Option<concurrent.CancellationSource> {
+        replace stop with .None
+    })
+    match running {
+        Some(request): request.Cancel()
+        None: {}
+    }
+}
+
+/// Lets go of the folder being watched.
+fn stopWatching() void {
+    discard nextGeneration()
+    const pending = state.Edit(fn(&s filesState) u32 {
+        const source = s.refresh
+        s.refresh = 0
+        source
+    })
+    if pending != 0 { discard sit.RemoveSource(pending) }
+    const watched = state.Edit(fn(&s filesState) Option<gio.FileMonitor> { replace s.monitor with .None })
+    match watched {
+        Some(monitor): monitor.Cancel()
+        None: {}
+    }
+}
+
+fn listingRequest(location String) ListingRequest {
+    const settings = prefs()
+    const path = realPath(location)
+    const inDev = path != "" && path == ushDevHome()
+    const inLinux = path != "" && path == ushLinuxHome()
+    ListingRequest {
+        Location = text.Copy(location) ShowHidden = settings.GetBoolean("show-hidden") Method = settings.GetString("sort-method")
+        Ascending = settings.GetString("sort-order") == "ascending" Search = currentSearch()
+        Shared = if inLinux || inDev { ushSharedDirs(inDev) } else { texts.NewList() }
+    }
+}
+
+fn refreshFolder() void {
+    const folder = currentFolder()
+    if folder != "" { navigateTo(folder) }
+}
+
+fn navigateTo(location String) void { navigateThen(location, fn() void {}) }
+
+/// Shows a folder and calls done once its rows are up.
+fn navigateThen(location String, $done fn() void) void {
+    stopWatching()
+    const generation = currentGeneration()
+    const request = listingRequest(location)
+    const source = concurrent.NewCancellationSource()
+    const stop = source.Token()
+    var pending Option<concurrent.CancellationSource> = .Some($source)
+    navigationStop.Edit(fn(&held Option<concurrent.CancellationSource>) void capture(&pending) { held = replace pending with .None })
+    const dispatcher = sit.GetUiDispatcher()
+    const place = text.Copy(location)
+    const early = text.Copy(location)
+    discard sinty.RunCancellable<Listing>(
+        stop,
+        fn(asked concurrent.Cancellation) Listing capture($request, $dispatcher, $early, generation) {
+            listFolder(request, asked, fn(first col.Vec<FileItem>) void capture(dispatcher, early, generation) {
+                const items = col.CloneVec<FileItem>(first)
+                const folder = text.Copy(early)
+                dispatcher.Post(fn() void capture($items, $folder, generation) {
+                    if generation != currentGeneration() return
+                    openedFolder(folder, generation)
+                    showItems(items)
+                    showViewMode()
+                })
+            })
+        },
+        fn(listing Listing) void capture($place, generation, $done) {
+            if generation != currentGeneration() return
+            if !listing.Readable {
+                sit.Warning("singularity-files", "Failed to enumerate " + place + ": " + listing.Problem)
+                return
+            }
+            openedFolder(place, generation)
+            showItems(listing.Items)
+            finishNavigation(place, generation)
+            done()
+        }
+    )
+}
+
+/// Points the window at a folder that could be read.
+fn openedFolder(location String, generation u64) void {
+    const known = openedGeneration.Edit(fn(&last u64) bool capture(generation) {
+        const same = last == generation
+        last = generation
+        same
+    })
+    if known return
+    setCurrentFolder(location)
+    updateMenuActions()
+    const ui = shownUi() else { return }
+    ui.EmptyTrashButton.SetVisible(inTrash())
+    if !isAddress(location) { discard prefs().SetString("last-folder", locationUri(location)) }
+    updatePathBar(location)
+    syncArchiveBanner(location)
+    syncSystemBanner(location)
+    syncSidebarActive(location)
+    if ui.Views.GetVisibleChildName() == "column" { restartColumns(location) }
+}
+
+fn finishNavigation(location String, generation u64) void {
+    syncEmptyState()
+    const ui = shownUi() else { return }
+    if currentSearch() != "" && ui.Store.GetNItems() > 0 {
+        discard sit.AddIdle(200, fn() bool capture(ui) {
+            discard ui.Selection.SelectItem(0, true)
+            false
+        })
+    }
+    updateNavButtons()
+    const watched = if location == "trash://" || location == "trash:///" {
+        gio.BuildFilename(homeTrash(), "files")
+    } else {
+        realPath(location)
+    }
+    if watched == "" return
+    const place = text.Copy(location)
+    const monitor = gio.MonitorPath(watched, true, fn(path String, other String, event gio.FileEvent) void capture($place, generation) {
+        discard path
+        discard other
+        if generation != currentGeneration() return
+        const matters = match event {
+            Created: true
+            Deleted: true
+            Renamed: true
+            MovedIn: true
+            MovedOut: true
+            ChangesDone: true
+            AttributeChanged: true
+            _: false
+        }
+        if matters { scheduleRefresh(place, generation) }
+    })
+    var pending Option<gio.FileMonitor> = monitor
+    state.Edit(fn(&s filesState) void capture(&pending) { s.monitor = replace pending with .None })
+}
+
+fn scheduleRefresh(location String, generation u64) void {
+    const waiting = state.With(fn(s filesState) u32 { s.refresh })
+    if waiting != 0 { discard sit.RemoveSource(waiting) }
+    const place = text.Copy(location)
+    const source = sit.AddTimeout(0, 100, fn() bool capture($place, generation) {
+        state.Edit(fn(&s filesState) void { s.refresh = 0 })
+        if generation == currentGeneration() && currentFolder() == place { navigateTo(place) }
+        false
+    })
+    state.Edit(fn(&s filesState) void capture(source) { s.refresh = source })
+}
+
+/// Replaces every row at once.
+fn showItems(items col.Vec<FileItem>) void {
+    const ui = shownUi() else { return }
+    const old = storeKeys(ui.Store)
+    var keys = col.NewVec<u64>()
+    items.Each(fn(index i32, item FileItem) void capture(&keys) {
+        discard index
+        keys.Push(keepItem(item.Clone()))
+    })
+    const count = u32.From(keys.Len()) else { return }
+    ui.Store.SpliceWith(0, ui.Store.GetNItems(), count, fn(index u32) sit.ModelItem capture(keys) {
+        const at = i32.From(index) else { return .None }
+        .Key(col.At(keys, at))
+    })
+    old.Each(fn(index i32, key u64) void {
+        discard index
+        dropItem(key)
+    })
+}
+
+/// Adds rows after the ones already there.
+fn addItems(items col.Vec<FileItem>) void {
+    const ui = shownUi() else { return }
+    items.Each(fn(index i32, item FileItem) void capture(ui) {
+        discard index
+        ui.Store.Append(.Key(keepItem(item.Clone())))
+    })
+}
+
+fn storeItems(store sit.ListStore) col.Vec<FileItem> {
+    var items = col.NewVec<FileItem>()
+    const count = store.GetNItems()
+    var index u32 = 0
+    while index < count {
+        match itemAt(store, index) {
+            Some(item): items.Push($item)
+            None: {}
+        }
+        index += 1
+    }
+    items
+}
+
+/// Orders the rows again after the sort settings changed.
+fn sortFiles() void {
+    const ui = shownUi() else { return }
+    const settings = prefs()
+    var items = storeItems(ui.Store)
+    const request = ListingRequest {
+        Location = "" ShowHidden = true Method = settings.GetString("sort-method")
+        Ascending = settings.GetString("sort-order") == "ascending" Search = "" Shared = texts.NewList()
+    }
+    arrange(&items, request)
+    showItems(items)
+}
+
+fn viewMode() String { prefs().GetString("view-mode") }
+
+/// Puts the view the person chose in front.
+fn showViewMode() void {
+    const ui = shownUi() else { return }
+    const mode = viewMode()
+    ui.Views.SetVisibleChildName(if mode == "grid" || mode == "column" { mode } else { "list" })
+}
+
+fn updateViewMode() void {
+    const ui = shownUi() else { return }
+    if ui.Views.GetVisibleChildName() == "empty" return
+    if viewMode() != "column" {
+        showViewMode()
+        return
+    }
+    ui.Views.SetVisibleChildName("column")
+    const folder = currentFolder()
+    if folder != "" && columnCount() == 0 { restartColumns(folder) }
+}
+
+fn historyFlag(read fn(filesState) bool) bool { state.With(read) }
+
+fn canGoBack() bool { historyFlag(fn(s filesState) bool { s.historyAt > 0 }) }
+
+fn canGoForward() bool {
+    historyFlag(fn(s filesState) bool {
+        s.historyAt < s.history.Len() - 1
+    })
+}
+
+fn updateNavButtons() void {
+    const ui = shownUi() else { return }
+    ui.BackButton.SetVisible(canGoBack())
+    ui.ForwardButton.SetVisible(canGoForward())
+    updateSwipe(canGoBack(), canGoForward())
+    updateMenuActions()
+}
+
+fn stepHistory(by i32) void {
+    const place = state.Edit(fn(&s filesState) String capture(by) {
+        s.historyAt += by
+        s.history.At(s.historyAt)
+    })
+    updateNavButtons()
+    navigateTo(place)
+}
+
+fn goBack() void { if canGoBack() { stepHistory(-1) } }
+
+fn goForward() void { if canGoForward() { stepHistory(1) } }
+
+/// Goes to a folder the person chose and remembers it.
+fn navigateUser(location String) void {
+    clearSearch()
+    state.Edit(fn(&s filesState) void capture(location) {
+        var kept = texts.NewList()
+        const last = s.historyAt + 1
+        var index = 0
+        while index < last && index < s.history.Len() {
+            kept.Append(s.history.At(index))
+            index += 1
+        }
+        kept.Append(text.Copy(location))
+        s.history = kept
+        s.historyAt = s.history.Len() - 1
+    })
+    updateNavButtons()
+    navigateTo(location)
+}
+
+fn goUp() void {
+    const folder = currentFolder()
+    if folder == "" return
+    const root = archiveRootFor(folder)
+    if root != "" && folder == root {
+        navigateUser(gio.PathDirname(archiveOf(root)))
+        return
+    }
+    const parent = locationParent(folder)
+    if parent != "" { navigateUser(parent) }
+}
+
+fn clearSearch() void {
+    const ui = shownUi() else { return }
+    if currentSearch() == "" && ui.PathStack.GetVisibleChildName() != "search" return
+    setCurrentSearch("")
+    ui.SearchEntry.SetText("")
+    ui.PathStack.SetVisibleChildName("bar")
+}
+
+/// Opens one of the places that have an address of their own.
+fn navigateToUri(uri String) void {
+    clearSearch()
+    match placeOf(uri) {
+        Recent: openRecent()
+        Trash: navigateTo("trash://")
+        Network: openNetwork()
+        Other: {}
+    }
+}
+
+enum Place {
+    Recent
+    Trash
+    Network
+    Other
+}
+
+fn placeOf(uri String) Place {
+    if uri == "recent://" return .Recent
+    if uri == "trash://" return .Trash
+    if uri == "smb://" return .Network
+    .Other
+}
+
+fn openRecent() void {
+    const ui = shownUi() else { return }
+    const items = listRecent()
+    showItems(items)
+    clearBox(ui.PathBar)
+    appendPathRoot(ui.PathBar, "document-open-recent-symbolic", "Recent", fn() void { navigateToUri("recent://") })
+    setCurrentFolder("")
+    updateMenuActions()
+    ui.EmptyTrashButton.SetVisible(false)
+    syncSidebarActive("recent://")
+    syncAfterSpecial("recent://")
+    if items.IsEmpty() && viewMode() != "column" { showEmptyState("recent") }
+}
+
+fn openNetwork() void {
+    const ui = shownUi() else { return }
+    var first = col.NewVec<FileItem>()
+    first.Push(connectServerItem())
+    showItems(first)
+    clearBox(ui.PathBar)
+    appendPathRoot(ui.PathBar, "network-workgroup-symbolic", "Network", fn() void { navigateToUri("smb://") })
+    setCurrentFolder("smb://")
+    updateMenuActions()
+    ui.EmptyTrashButton.SetVisible(false)
+    syncSidebarActive("smb://")
+    syncAfterSpecial("smb://")
+    listNetwork(fn(items col.Vec<FileItem>) void { addItems(items) })
+}
+
+fn syncAfterSpecial(location String) void {
+    const ui = shownUi() else { return }
+    if viewMode() == "column" {
+        ui.Views.SetVisibleChildName("column")
+        restartColumns(location)
+        return
+    }
+    showViewMode()
+}
+
+fn goToPlace(place String) void {
+    const path = placePath(place)
+    if path == "" return
+    if isAddress(path) {
+        clearSearch()
+        navigateToUri(path)
+        return
+    }
+    navigateUser(path)
+}
+
+fn placePath(place String) String {
+    if place == "recent" return "recent://"
+    if place == "home" return gio.HomeDirectory()
+    if place == "documents" return specialPath(.Documents)
+    if place == "downloads" return specialPath(.Download)
+    if place == "pictures" return specialPath(.Pictures)
+    if place == "music" return specialPath(.Music)
+    if place == "videos" return specialPath(.Videos)
+    if place == "trash" return "trash://"
+    if place == "network" return "smb://"
+    ""
+}
+
+fn specialPath(directory gio.UserDirectory) String {
+    const found = gio.GetUserSpecialDir(directory) else { return "" }
+    found
+}
+
+fn clearBox(box sit.Box) void {
+    while true {
+        const child = box.GetFirstChild() else { break }
+        box.Remove(child)
+    }
+}
+
+fn appendPathRoot(bar sit.Box, iconName String, label String, $open fn() void) void {
+    const heard = sinty.NewCallback<bool>(fn(pressed bool) void capture($open) {
+        discard pressed
+        open()
+    })
+    const icon = sit.NewButtonFromIconName(iconName)
+    icon.AddCssClass("flat")
+    icon.AddCssClass("path-button")
+    const first = heard.Clone()
+    discard icon.OnClicked(fn() void capture($first) { first.Call(true) })
+    bar.Append(icon)
+    const name = pathButton(label, 14)
+    discard name.OnClicked(fn() void capture($heard) { heard.Call(true) })
+    bar.Append(name)
+}
+
+fn pathButton(label String, chars i32) sit.Button {
+    const button = sit.NewButtonWithLabel(label)
+    button.AddCssClass("flat")
+    button.AddCssClass("path-button")
+    match button.GetChild() {
+        Some(child): {
+            match child.AsLabel() {
+                Some(inner): {
+                    inner.SetEllipsize(.End)
+                    inner.SetMaxWidthChars(chars)
+                }
+                None: {}
+            }
+        }
+        None: {}
+    }
+    button
+}
+
+fn pathSeparator() sit.Label {
+    const mark = sit.NewLabel("/")
+    mark.AddCssClass("path-separator")
+    mark
+}
+
+fn appendEllipsis(bar sit.Box) void {
+    bar.Append(pathSeparator())
+    const dots = sit.NewLabel("..")
+    dots.AddCssClass("dim-label")
+    bar.Append(dots)
+}
+
+/// Appends the last segments of a path; the base is what they are inside of.
+fn appendSegments(bar sit.Box, base String, segments texts.List, start i32) void {
+    var target = text.Copy(base)
+    var index = 0
+    while index < segments.Len() {
+        const name = segments.At(index)
+        target = if target == "/" { "/" + name } else { target + "/" + name }
+        if index >= start {
+            bar.Append(pathSeparator())
+            const button = pathButton(name, 14)
+            const place = text.Copy(target)
+            discard button.OnClicked(fn() void capture($place) { navigateUser(place) })
+            bar.Append(button)
+        }
+        index += 1
+    }
+}
+
+fn filledParts(path String) texts.List {
+    var kept = texts.NewList()
+    const parts = texts.Split(path, 47)
+    var index = 0
+    while index < parts.Len() {
+        const part = parts.At(index)
+        if part != "" { kept.Append(text.Copy(part)) }
+        index += 1
+    }
+    kept
+}
+
+/// The first segment to show: all of them, or the last two when they would not fit.
+fn firstShown(segments texts.List) i32 {
+    var total u64 = 0
+    var index = 0
+    while index < segments.Len() {
+        total += text.ByteLen(segments.At(index)) + 1
+        index += 1
+    }
+    if segments.Len() <= 3 && total <= 32 return 0
+    if segments.Len() <= 2 return 0
+    segments.Len() - 2
+}
+
+fn segmentsTruncated(segments texts.List) bool {
+    var total u64 = 0
+    var index = 0
+    while index < segments.Len() {
+        total += text.ByteLen(segments.At(index)) + 1
+        index += 1
+    }
+    segments.Len() > 3 || total > 32
+}
+
+fn updatePathBar(location String) void {
+    const ui = shownUi() else { return }
+    const bar = ui.PathBar
+    clearBox(bar)
+    const root = archiveRootFor(location)
+    if root != "" {
+        updateArchivePathBar(bar, location, root)
+        return
+    }
+    if text.StartsWith(location, "trash://") {
+        appendPathRoot(bar, "user-trash-symbolic", "Trash", fn() void { navigateToUri("trash://") })
+        return
+    }
+    if text.StartsWith(location, "smb://") {
+        appendPathRoot(bar, "network-workgroup-symbolic", "Network", fn() void { navigateToUri("smb://") })
+        return
+    }
+    if isAddress(location) {
+        appendPathRoot(bar, "folder-symbolic", location, fn() void {})
+        return
+    }
+    const home = gio.HomeDirectory()
+    if location == home || text.StartsWith(location, home + "/") {
+        homePathBar(bar, location, home)
+        return
+    }
+    const segments = filledParts(location)
+    const start = sit.NewButtonWithLabel("/")
+    start.AddCssClass("flat")
+    start.AddCssClass("path-button")
+    discard start.OnClicked(fn() void { navigateUser("/") })
+    bar.Append(start)
+    if segmentsTruncated(segments) { appendEllipsis(bar) }
+    appendSegments(bar, "/", segments, firstShown(segments))
+}
+
+fn homePathBar(bar sit.Box, location String, home String) void {
+    const button = sit.NewButtonFromIconName("user-home-symbolic")
+    button.SetTooltipText(tr("Home"))
+    button.AddCssClass("flat")
+    button.AddCssClass("path-button")
+    discard button.OnClicked(fn() void { navigateUser(gio.HomeDirectory()) })
+    bar.Append(button)
+    if location == home {
+        var person = gio.GetRealName()
+        if person == "" || person == "Unknown" { person = gio.GetUserName() }
+        if person == "" return
+        const name = pathButton(person, 14)
+        discard name.OnClicked(fn() void { navigateUser(gio.HomeDirectory()) })
+        bar.Append(name)
+        return
+    }
+    const segments = texts.Split(texts.Slice(location, text.ByteLen(home) + 1, text.ByteLen(location)), 47)
+    if segmentsTruncated(segments) { appendEllipsis(bar) }
+    appendSegments(bar, home, segments, firstShown(segments))
+}
+
+fn updateArchivePathBar(bar sit.Box, location String, root String) void {
+    const archive = archiveOf(root)
+    const button = sit.NewButton()
+    const box = sit.NewBox(.Horizontal, 6)
+    box.Append(sit.NewImageFromIconName("package-x-generic-symbolic"))
+    const name = sit.NewLabel(gio.PathBasename(archive))
+    name.SetEllipsize(.Middle)
+    name.SetMaxWidthChars(18)
+    box.Append(name)
+    button.SetChild(box)
+    button.SetTooltipText(archive)
+    button.AddCssClass("flat")
+    button.AddCssClass("path-button")
+    const place = text.Copy(root)
+    discard button.OnClicked(fn() void capture($place) { navigateUser(place) })
+    bar.Append(button)
+    if location == root return
+    const segments = texts.Split(texts.Slice(location, text.ByteLen(root) + 1, text.ByteLen(location)), 47)
+    const start = if segments.Len() > 3 { segments.Len() - 2 } else { 0 }
+    if start > 0 { appendEllipsis(bar) }
+    appendSegments(bar, root, segments, start)
+}
+
+fn syncArchiveBanner(location String) void {
+    const ui = shownUi() else { return }
+    const root = archiveRootFor(location)
+    if root == "" {
+        ui.ArchiveBanner.AsWidget().SetVisible(false)
+        return
+    }
+    const name = gio.PathBasename(archiveOf(root))
+    ui.ArchiveBanner.SetTitle(gio.StrdupPrintf(tr("Inside \"%s\", read only until extracted."), [gio.PrintfS(name)]))
+    ui.ArchiveBanner.AsWidget().SetVisible(true)
+}
+
+fn hideSystemBanner() void {
+    state.Edit(fn(&s filesState) void { s.systemBannerHidden = true })
+    const ui = shownUi() else { return }
+    ui.SystemBanner.AsWidget().SetVisible(false)
+}
+
+fn syncSystemBanner(location String) void {
+    const ui = shownUi() else { return }
+    const system = !isAddress(location) && systemFolderHolds(location, gio.HomeDirectory())
+    const hidden = state.Edit(fn(&s filesState) bool capture(system) {
+        if !system { s.systemBannerHidden = false }
+        s.systemBannerHidden
+    })
+    ui.SystemBanner.AsWidget().SetVisible(system && !hidden)
+}
+
+@threadlocal
+var completionStop Option<concurrent.CancellationSource> = .None
+
+fn expandHome(value String) String {
+    if value == "~" return gio.HomeDirectory()
+    if text.StartsWith(value, "~/") return gio.HomeDirectory() + texts.Slice(value, 1, text.ByteLen(value))
+    text.Copy(value)
+}
+
+fn updatePathCompletions() void {
+    const ui = shownUi() else { return }
+    ui.CompletionList.RemoveAll()
+    const typed = expandHome(ui.PathEntry.GetText())
+    if typed == "" {
+        ui.Completions.Popdown()
+        return
+    }
+    var cut = text.ByteLen(typed)
+    while cut > 0 && texts.ByteAt(typed, cut - 1) != 47 { cut -= 1 }
+    const folder = if cut > 0 { texts.Slice(typed, 0, cut) } else { "/" }
+    const prefix = texts.Slice(typed, cut, text.ByteLen(typed))
+    const source = concurrent.NewCancellationSource()
+    const stop = source.Token()
+    var pending Option<concurrent.CancellationSource> = .Some($source)
+    const running = completionStop.Edit(fn(&held Option<concurrent.CancellationSource>) Option<concurrent.CancellationSource> capture(&pending) {
+        const old = replace held with .None
+        held = replace pending with .None
+        old
+    })
+    match running {
+        Some(request): request.Cancel()
+        None: {}
+    }
+    const watched = stop.Clone()
+    discard sinty.RunCancellable<texts.List>(
+        stop,
+        fn(asked concurrent.Cancellation) texts.List capture($folder, $prefix) { completeFolders(folder, prefix, asked) },
+        fn(found texts.List) void capture($watched) { if !watched.IsRequested() { showCompletions(found) } }
+    )
+}
+
+fn completeFolders(folder String, prefix String, stop concurrent.Cancellation) texts.List {
+    var found = texts.NewList()
+    const names = folderNames(folder) else { return found }
+    var index = 0
+    while index < names.Len() && found.Len() < 12 {
+        if stop.IsRequested() return found
+        const name = names.At(index)
+        index += 1
+        if prefix != "" && !text.StartsWith(name, prefix) continue
+        if gio.FileTest(folder + name, gio.FileTestIsDir()) { found.Append(folder + name) }
+    }
+    found
+}
+
+fn showCompletions(found texts.List) void {
+    const ui = shownUi() else { return }
+    var index = 0
+    while index < found.Len() {
+        const row = sit.NewListBoxRow()
+        const label = sit.NewLabel(found.At(index))
+        label.SetHalign(.Start)
+        label.SetHexpand(true)
+        label.SetEllipsize(.Start)
+        label.SetMarginStart(8)
+        label.SetMarginEnd(8)
+        label.SetMarginTop(3)
+        label.SetMarginBottom(3)
+        row.SetChild(label)
+        ui.CompletionList.Append(row)
+        index += 1
+    }
+    if found.Len() > 0 { ui.Completions.Popup() } else { ui.Completions.Popdown() }
+}
+
+fn chooseCompletion(row sit.ListBoxRow) void {
+    const ui = shownUi() else { return }
+    const child = row.GetChild() else { return }
+    const label = child.AsLabel() else { return }
+    ui.PathEntry.SetText(label.GetText() + "/")
+    ui.PathEntry.SetPosition(-1)
+    updatePathCompletions()
+}

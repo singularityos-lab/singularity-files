@@ -1,0 +1,224 @@
+package main
+
+import sinty
+import sinty.system as system
+import sit
+import sit.gio as gio
+import std.bytes
+import std.text
+
+/// Asks what to do with an item whose name is taken; the answer is given once.
+fn showConflictDialog(application sit.Application, request ConflictRequest, $answer fn(ConflictReply) void) void {
+    const folders = request.BothFolders()
+    const dialog = sinty.NewApplicationDialog(.Some(application), if folders { tr("Folder Already Exists") } else { tr("File Already Exists") }, 560, true)
+    match application.GetActiveWindow() {
+        Some(parent): dialog.Window.SetTransientFor(parent)
+        None: {}
+    }
+    const box = sit.NewBox(.Vertical, 16)
+    box.SetMarginTop(4)
+    box.SetMarginBottom(18)
+    box.SetMarginStart(22)
+    box.SetMarginEnd(22)
+    const headline = sit.NewLabel(gio.StrdupPrintf(tr("\"%s\" is already in \"%s\"."),
+        [gio.PrintfS(request.TargetInfo.Name), gio.PrintfS(conflictFolderName(request.Target))]))
+    headline.SetWrap(true)
+    headline.SetXalign(0.0)
+    headline.AddCssClass("title-4")
+    box.Append(headline)
+
+    const cards = sit.NewBox(.Horizontal, 12)
+    cards.SetHomogeneous(true)
+    const sourceTime = request.SourceInfo.Modified
+    const targetTime = request.TargetInfo.Modified
+    const sourceSize = request.SourceInfo.Size
+    const targetSize = request.TargetInfo.Size
+    cards.Append(conflictCard(tr("Already There"), request.Target, request.TargetInfo,
+        targetTime > sourceTime + 1, !folders && targetSize > sourceSize))
+    cards.Append(conflictCard(incomingLabel(request), request.Source, request.SourceInfo,
+        sourceTime > targetTime + 1, !folders && sourceSize > targetSize))
+    box.Append(cards)
+
+    if !folders && sourceSize == targetSize && sameContent(request.Source, request.Target, sourceSize) {
+        const same = sit.NewLabel(tr("Identical files."))
+        same.SetWrap(true)
+        same.SetXalign(0.0)
+        same.AddCssClass("dim-label")
+        box.Append(same)
+    }
+
+    const renameBox = sit.NewBox(.Horizontal, 8)
+    const renameLabel = sit.NewLabel(tr("Keep both as"))
+    renameLabel.AddCssClass("dim-label")
+    renameBox.Append(renameLabel)
+    const renameEntry = sit.NewEntry()
+    renameEntry.SetText(request.SuggestedName)
+    renameEntry.SetHexpand(true)
+    renameBox.Append(renameEntry)
+    box.Append(renameBox)
+
+    const applyAll = sit.NewCheckButtonWithLabel(if folders {
+        tr("Do the same for every folder that already exists")
+    } else {
+        tr("Do the same for every file that already exists")
+    })
+    box.Append(applyAll)
+
+    const answered = sinty.NewSharedCounter(0)
+    const respond = sinty.NewCallback<ConflictChoice>(
+        fn(choice ConflictChoice) void capture($answer, $answered, applyAll, renameEntry, dialog) {
+            if answered.Get() != 0 return
+            answered.Set(1)
+            answer(ConflictReply {
+                Choice = choice ApplyAll = applyAll.GetActive()
+                NewName = if choice == .KeepBoth { renameEntry.GetText() } else { "" }
+            })
+            dialog.CloseDialog()
+        })
+    const renamed = respond.Clone()
+    discard renameEntry.OnActivate(fn() void capture($renamed) { renamed.Call(.KeepBoth) })
+
+    const buttons = sit.NewBox(.Horizontal, 8)
+    buttons.SetMarginTop(4)
+    const stop = conflictButton(stopLabel(request), .Cancel, respond.Clone())
+    stop.AddCssClass("flat")
+    dialog.SetCancelButton(stop)
+    buttons.Append(stop)
+    const spacer = sit.NewBox(.Horizontal, 0)
+    spacer.SetHexpand(true)
+    buttons.Append(spacer)
+    buttons.Append(conflictButton(tr("Skip"), .Skip, respond.Clone()))
+    const keep = conflictButton(tr("Keep Both"), .KeepBoth, respond.Clone())
+    buttons.Append(keep)
+    const swap = conflictButton(tr("Replace"), .Replace, respond.Clone())
+    swap.AddCssClass(if folders { "flat" } else { "destructive-action" })
+    swap.SetTooltipText(tr("Moves the existing item to the Trash"))
+    buttons.Append(swap)
+    if folders {
+        const merge = conflictButton(tr("Merge"), .Merge, respond.Clone())
+        merge.AddCssClass("suggested-action")
+        merge.SetTooltipText(tr("Asks about files present in both"))
+        buttons.Append(merge)
+        discard merge.GrabFocus()
+    } else {
+        keep.AddCssClass("suggested-action")
+    }
+    box.Append(buttons)
+    dialog.Content.Append(box)
+    discard dialog.Window.OnCloseRequest(fn() bool capture($respond) {
+        respond.Call(.Cancel)
+        false
+    })
+    dialog.OpenDialog()
+}
+
+fn conflictButton(label String, choice ConflictChoice, $respond sinty.Callback<ConflictChoice>) sit.Button {
+    const button = sit.NewButtonWithLabel(label)
+    discard button.OnClicked(fn() void capture(choice, $respond) { respond.Call(choice) })
+    button
+}
+
+fn incomingLabel(request ConflictRequest) String {
+    if request.Kind == .Extract { return tr("In the Archive") }
+    if request.IsMove { tr("Being Moved") } else { tr("Being Copied") }
+}
+
+fn stopLabel(request ConflictRequest) String {
+    if request.Kind == .Extract { return tr("Stop Extracting") }
+    if request.IsMove { tr("Stop Moving") } else { tr("Stop Copying") }
+}
+
+/// Compares two files of at most 4 MiB byte by byte.
+fn sameContent(first String, second String, size i64) bool {
+    if size > 4194304 return false
+    const one = gio.FileGetContents(first) else { return false }
+    const other = gio.FileGetContents(second) else { return false }
+    const oneSum = bytes.SumSha256(one) else { return false }
+    const otherSum = bytes.SumSha256(other) else { return false }
+    var index usize = 0
+    while index < 32 {
+        if oneSum[index] != otherSum[index] return false
+        index += 1
+    }
+    true
+}
+
+fn conflictFolderName(path String) String {
+    const parent = gio.PathDirname(path)
+    if parent == gio.HomeDirectory() return tr("Home")
+    gio.PathBasename(parent)
+}
+
+fn conflictCard(heading String, path String, info FileDetails, newer bool, larger bool) sit.Box {
+    const frame = sit.NewBox(.Vertical, 8)
+    frame.AddCssClass("files-conflict-card")
+    const top = sit.NewBox(.Horizontal, 6)
+    const title = sit.NewLabel(heading)
+    title.SetXalign(0.0)
+    title.SetHexpand(true)
+    title.AddCssClass("heading")
+    top.Append(title)
+    if newer { top.Append(conflictBadge(tr("Newer"))) }
+    if larger { top.Append(conflictBadge(tr("Larger"))) }
+    frame.Append(top)
+    frame.Append(conflictPreview(path, info))
+    const name = sit.NewLabel(info.Name)
+    name.SetEllipsize(.Middle)
+    name.SetXalign(0.0)
+    frame.Append(name)
+    const details = sit.NewLabel(describeConflict(path, info))
+    details.SetXalign(0.0)
+    details.SetWrap(true)
+    details.AddCssClass("dim-label")
+    details.AddCssClass("caption")
+    frame.Append(details)
+    frame
+}
+
+fn conflictBadge(label String) sit.Label {
+    const pill = sit.NewLabel(label)
+    pill.AddCssClass("files-conflict-badge")
+    pill
+}
+
+fn conflictPreview(path String, info FileDetails) sit.WidgetRef {
+    const kept = info.ThumbnailPath != ""
+    if kept || (system.CanPreviewImage(info.ContentType) && info.Size < 20971520 && gio.FileTest(path, gio.FileTestExists())) {
+        const picture = sit.NewPictureForFilename(if kept { text.Copy(info.ThumbnailPath) } else { text.Copy(path) })
+        picture.SetContentFit(.Cover)
+        picture.SetCanShrink(true)
+        picture.SetSizeRequest(-1, 110)
+        picture.AddCssClass("files-conflict-preview")
+        return picture.AsWidget()
+    }
+    const image = sit.NewImageFromGicon(info.Icon())
+    image.SetPixelSize(64)
+    image.SetSizeRequest(-1, 110)
+    image.AddCssClass("files-conflict-preview")
+    image.AsWidget()
+}
+
+fn describeConflict(path String, info FileDetails) String {
+    const when = conflictTime(info.Modified)
+    var first = ""
+    if info.IsDir {
+        const names = folderNames(path)
+        var count = 0
+        match names {
+            Some(list): { count = list.Len() }
+            None: {}
+        }
+        if count > 10000 { count = 10000 }
+        first = gio.StrdupPrintf(trN("%d item", "%d items", count), [gio.PrintfD(i64.From(count))])
+    } else {
+        first = gio.FormatSize(unsignedSize(info.Size))
+    }
+    if when == "" return first
+    first + "\n" + when
+}
+
+fn conflictTime(modified i64) String {
+    if modified == 0 return ""
+    const time = gio.NewDateTimeFromUnixLocal(modified) else { return "" }
+    dateText(time, "%-d %b %Y, %H:%M")
+}

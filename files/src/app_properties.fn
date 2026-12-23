@@ -1,0 +1,138 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+fn permissionsText(mode u32) String {
+    const letters = "rwxrwxrwx"
+    var line = ""
+    var bit u32 = 256
+    var index u64 = 0
+    while bit > 0 {
+        line = line + if (mode & bit) != 0 { texts.Slice(letters, index, index + 1) } else { "-" }
+        bit = bit >> 1
+        index += 1
+    }
+    line
+}
+
+/// The rows of the dialog: a caption on the left, a value on the right.
+fn propertyRow(grid sit.Grid, row i32, caption String, value String) void {
+    const label = sit.NewLabel(caption)
+    label.SetHalign(.End)
+    label.AddCssClass("dim-label")
+    label.AddCssClass("caption")
+    grid.Attach(label, 0, row, 1, 1)
+    const shown = sit.NewLabel(value)
+    shown.SetHalign(.Start)
+    shown.SetEllipsize(.Middle)
+    shown.SetMaxWidthChars(25)
+    shown.SetSelectable(true)
+    grid.Attach(shown, 1, row, 1, 1)
+}
+
+fn firstSelected() Option<FileItem> {
+    const items = selectedItems()
+    if items.IsEmpty() { return .None }
+    .Some(col.At(items, 0))
+}
+
+/// Shows the details of a file, or of the selection or the folder when none is given.
+fn showProperties(forced Option<FileItem>) void {
+    const ui = shownUi() else { return }
+    const chosen = match forced {
+        Some(item): .Some(item.Clone())
+        None: firstSelected()
+    }
+    const folder = currentFolder()
+    const dialog = sinty.NewApplicationDialog(.Some(ui.Host.Application.Native), tr("Properties"), 400, false)
+    dialog.Window.SetTransientFor(ui.Window.Window)
+    dialog.Window.SetDefaultSize(400, 450)
+    const box = sit.NewBox(.Vertical, 18)
+    box.SetMarginTop(32)
+    box.SetMarginBottom(32)
+    box.SetMarginStart(32)
+    box.SetMarginEnd(32)
+    box.AddCssClass("properties-dialog")
+    match chosen {
+        Some(item): fillProperties(box, item)
+        None: folderProperties(box, folder)
+    }
+    const buttons = sit.NewBox(.Horizontal, 12)
+    buttons.SetHalign(.End)
+    buttons.SetMarginTop(12)
+    const close = sit.NewButtonWithLabel(tr("Close"))
+    close.AddCssClass("close-button")
+    discard close.OnClicked(fn() void capture(dialog) { dialog.CloseDialog() })
+    dialog.SetCancelButton(close)
+    buttons.Append(close)
+    box.Append(buttons)
+    dialog.Content.Append(box)
+    dialog.Window.Present()
+}
+
+fn propertiesHead(box sit.Box, icon sit.Image, name String) sit.Grid {
+    icon.SetPixelSize(64)
+    icon.SetHalign(.Center)
+    box.Append(icon)
+    const title = sit.NewLabel(name)
+    title.AddCssClass("title-2")
+    title.SetHalign(.Center)
+    title.SetEllipsize(.Middle)
+    title.SetMaxWidthChars(30)
+    box.Append(title)
+    box.Append(sit.NewSeparator(.Horizontal))
+    const grid = sit.NewGrid()
+    grid.SetColumnSpacing(16)
+    grid.SetRowSpacing(12)
+    grid.SetHalign(.Fill)
+    grid.SetHexpand(true)
+    box.Append(grid)
+    grid
+}
+
+fn parentPath(location String) String {
+    const parent = locationParent(location)
+    if isAddress(parent) { "" } else { parent }
+}
+
+fn folderProperties(box sit.Box, folder String) void {
+    const grid = propertiesHead(box, sit.NewImageFromIconName("folder"), locationName(folder))
+    propertyRow(grid, 0, "Type:", "Directory")
+    propertyRow(grid, 1, "Size:", "--")
+    if locationParent(folder) != "" { propertyRow(grid, 2, "Location:", parentPath(folder)) }
+}
+
+fn fillProperties(box sit.Box, item FileItem) void {
+    const icon = sit.NewImage()
+    setItemIcon(icon, item)
+    const grid = propertiesHead(box, icon, item.Name)
+    propertyRow(grid, 0, "Type:", if item.ContentType == "" { "Unknown" } else { item.ContentType })
+    propertyRow(grid, 1, "Size:", sizeOfBytes(item.Size))
+    var row = 2
+    if locationParent(item.Location) != "" {
+        propertyRow(grid, row, "Location:", parentPath(item.Location))
+        row += 1
+    }
+    if item.Modified > 0 {
+        match gio.NewDateTimeFromUnixLocal(item.Modified) {
+            Some(moment): {
+                propertyRow(grid, row, "Modified:", dateText(moment, "%Y-%m-%d %H:%M"))
+                row += 1
+            }
+            None: {}
+        }
+    }
+    match gio.Stat(realPath(item.Location)) {
+        Ok(info): {
+            propertyRow(grid, row, "Permissions:", permissionsText(info.Mode))
+            row += 1
+        }
+        Err(_): {}
+    }
+    if !item.IsFolder && isArchiveItem(item) { addArchiveProperties(grid, row, item.Path()) }
+}

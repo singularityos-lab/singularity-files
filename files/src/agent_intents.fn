@@ -1,0 +1,864 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.json as json
+import sinty.services as services
+import sinty.system as system
+import sit.gio as gio
+import std.concurrent
+import std.format
+import std.json as parsed
+import std.text
+import texts
+
+fn pathSchema() String { "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}" }
+
+fn pairSchema() String {
+    "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"}},\"required\":[\"from\",\"to\"]}"
+}
+
+/// What an intent answers: a JSON result, or the reason it cannot.
+struct intentOutcome {
+    failure sinty.IntentFailure
+    problem String
+    result String
+}
+
+fn intentDone(result String) intentOutcome { intentOutcome { failure = .Failed problem = "" result = text.Copy(result) } }
+
+fn intentRefused(failure sinty.IntentFailure, problem String) intentOutcome {
+    intentOutcome { failure = failure problem = text.Copy(problem) result = "" }
+}
+
+fn wrongArgument(problem String) intentOutcome { intentRefused(.InvalidArgument, problem) }
+
+fn intentFailed(problem gio.GioError) intentOutcome { intentRefused(.Failed, problem.Message) }
+
+fn answerIntent(call sinty.AgentCall, outcome intentOutcome) void {
+    if outcome.problem != "" {
+        sinty.FailIntent(call, outcome.failure, outcome.problem)
+        return
+    }
+    sinty.ReplyIntent(call, outcome.result)
+}
+
+fn absolute(path String) bool { text.StartsWith(path, "/") }
+
+fn notAbsolute(key String) intentOutcome { wrongArgument(key + " must be an absolute path") }
+
+fn pathResult(path String) intentOutcome {
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    writer.SetMemberName("path")
+    writer.AddStringValue(path)
+    writer.EndObject()
+    intentDone(writer.Text())
+}
+
+/// The texts of a list argument; none when it is missing.
+fn listArgument(&arguments parsed.Object, key String) Option<texts.List> {
+    const raw = sinty.AgentRaw(&arguments, key)
+    if raw == "" { return .None }
+    const list = sinty.VariantFromJson(raw, "as") else { return .None }
+    .Some(list.Strings())
+}
+
+fn hasArgument(call sinty.AgentCall, key String) bool {
+    var arguments = sinty.AgentArguments(call)
+    sinty.AgentRaw(&arguments, key) != ""
+}
+
+fn whole(value i64) i32 {
+    const found = i32.From(value) else { return 0 }
+    found
+}
+
+struct searchQuery {
+    glob String
+    words String
+    typePrefix String
+    minSize i64
+    maxSize i64
+    after i64
+    folders bool
+    hidden bool
+    limit i32
+    seen i32
+    found i32
+}
+
+fn searchWalk(&query searchQuery, &writer json.Writer, folder String, depth i32) void {
+    if depth > 24 || query.found >= query.limit || query.seen > 200000 { return }
+    const names = folderNames(folder) else { return }
+    const hiddenHere = hiddenNames(folder)
+    var index = 0
+    while index < names.Len() && query.found < query.limit {
+        const name = names.At(index)
+        index += 1
+        query.seen += 1
+        if !query.hidden && (text.StartsWith(name, ".") || hiddenHere.Contains(name)) { continue }
+        const path = gio.BuildFilename(folder, name)
+        const info = gio.Lstat(path) else { continue }
+        const isFolder = modeIsDir(info.Mode)
+        const kind = if isFolder { "inode/directory" } else { typeOfFile(path, info.Mode) }
+        if searchMatches(query, name, isFolder, kind, signedSize(info.Size), info.Mtime) {
+            query.found += 1
+            writer.BeginObject()
+            writer.SetMemberName("path")
+            writer.AddStringValue(path)
+            writer.SetMemberName("folder")
+            writer.AddBooleanValue(isFolder)
+            if !isFolder {
+                writer.SetMemberName("size")
+                writer.AddIntValue(signedSize(info.Size))
+            }
+            writer.SetMemberName("type")
+            writer.AddStringValue(kind)
+            match gio.NewDateTimeFromUnixLocal(info.Mtime) {
+                Some(moment): {
+                    writer.SetMemberName("modified")
+                    writer.AddStringValue(isoText(moment))
+                }
+                None: {}
+            }
+            writer.EndObject()
+        }
+        if isFolder { searchWalk(&query, &writer, path, depth + 1) }
+    }
+}
+
+fn isoText(moment gio.DateTime) String {
+    const found = moment.FormatIso8601() else { return "" }
+    found
+}
+
+fn typeOfFile(path String, mode u32) String {
+    if modeIsLink(mode) { return "inode/symlink" }
+    if !modeIsRegular(mode) { return "inode/x-special" }
+    contentTypeOf(path)
+}
+
+fn searchMatches(query searchQuery, name String, isFolder bool, kind String, size i64, modified i64) bool {
+    if isFolder && !query.folders { return false }
+    const low = gio.Utf8Strdown(name)
+    if query.glob != "" && !gio.PatternMatchSimple(query.glob, low) { return false }
+    if query.words != "" {
+        const words = texts.Split(gio.Utf8Strdown(query.words), 32)
+        var index = 0
+        while index < words.Len() {
+            const word = words.At(index)
+            if word != "" && !text.Contains(low, word) { return false }
+            index += 1
+        }
+    }
+    if !isFolder {
+        if query.typePrefix != "" && !text.StartsWith(kind, query.typePrefix) { return false }
+        if query.minSize > 0 && size < query.minSize { return false }
+        if query.maxSize > 0 && size > query.maxSize { return false }
+    }
+    query.after <= 0 || modified >= query.after
+}
+
+fn maxNumber() i64 { 9007199254740991 }
+
+fn answerSearch(host sinty.AppHost, call sinty.AgentCall) void {
+    var arguments = sinty.AgentArguments(call)
+    const root = sinty.AgentText(&arguments, "folder")
+    if !absolute(root) {
+        answerIntent(call, notAbsolute("folder"))
+        return
+    }
+    if !gio.FileTest(root, gio.FileTestIsDir()) {
+        answerIntent(call, intentRefused(.NotFound, root + " is not a folder"))
+        return
+    }
+    var after i64 = 0
+    if hasArgument(call, "modified_after") {
+        const date = gio.NewDateTimeFromIso8601(sinty.AgentText(&arguments, "modified_after"), .Some(gio.NewTimeZoneLocal())) else {
+            answerIntent(call, wrongArgument("modified_after must be an ISO 8601 date"))
+            return
+        }
+        after = date.ToUnix()
+    }
+    const asked = searchQuery {
+        glob = gio.Utf8Strdown(sinty.AgentText(&arguments, "pattern")) words = sinty.AgentText(&arguments, "name")
+        typePrefix = sinty.AgentText(&arguments, "type") minSize = sinty.AgentNumber(&arguments, "min_size", 0, 0, maxNumber())
+        maxSize = sinty.AgentNumber(&arguments, "max_size", 0, 0, maxNumber()) after = after
+        folders = sinty.AgentBool(&arguments, "folders") hidden = sinty.AgentBool(&arguments, "hidden")
+        limit = whole(sinty.AgentNumber(&arguments, "limit", 200, 1, 2000)) seen = 0 found = 0
+    }
+    const kept = sinty.KeepAgentCall(call)
+    host.Hold()
+    discard sinty.RunWithResult<String>(fn() String capture($asked, $root) { searchText(asked, root) },
+        fn(result String) void capture(host, $kept) {
+            sinty.ReplyIntent(kept, result)
+            host.Release()
+        })
+}
+
+fn searchText(asked searchQuery, root String) String {
+    var query = searchQuery {
+        glob = text.Copy(asked.glob) words = text.Copy(asked.words) typePrefix = text.Copy(asked.typePrefix) minSize = asked.minSize
+        maxSize = asked.maxSize after = asked.after folders = asked.folders hidden = asked.hidden limit = asked.limit seen = 0 found = 0
+    }
+    var files = json.NewWriter(false)
+    files.BeginArray()
+    searchWalk(&query, &files, root, 0)
+    files.EndArray()
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    writer.SetMemberName("count")
+    writer.AddIntValue(i64.From(query.found))
+    writer.SetMemberName("truncated")
+    writer.AddBooleanValue(query.found >= query.limit)
+    writer.EndObject()
+    withMember(writer.Text(), "files", files.Text())
+}
+
+/// Adds a member whose value is already JSON to the end of a JSON object.
+fn withMember(object String, name String, value String) String {
+    const open = texts.Slice(object, 0, text.ByteLen(object) - 1)
+    const comma = if open == "{" { "" } else { "," }
+    open + comma + "\"" + name + "\":" + value + "}"
+}
+
+fn answerList(call sinty.AgentCall) void {
+    var arguments = sinty.AgentArguments(call)
+    const folder = sinty.AgentText(&arguments, "path")
+    if !absolute(folder) {
+        answerIntent(call, notAbsolute("path"))
+        return
+    }
+    const names = folderNames(folder) else {
+        answerIntent(call, intentRefused(.Failed, folderProblem(folder)))
+        return
+    }
+    var writer = json.NewWriter(false)
+    writer.BeginArray()
+    var index = 0
+    while index < names.Len() && index < 2000 {
+        const name = names.At(index)
+        index += 1
+        const path = gio.BuildFilename(folder, name)
+        const info = readDetails(path) else { continue }
+        writer.BeginObject()
+        writer.SetMemberName("name")
+        writer.AddStringValue(name)
+        writer.SetMemberName("folder")
+        writer.AddBooleanValue(info.IsDir)
+        writer.SetMemberName("size")
+        writer.AddIntValue(info.Size)
+        writer.SetMemberName("type")
+        writer.AddStringValue(info.ContentType)
+        writer.EndObject()
+    }
+    writer.EndArray()
+    sinty.ReplyIntent(call, writer.Text())
+}
+
+/// Runs an intent that takes one absolute path.
+fn withPath(call sinty.AgentCall, run fn(String) intentOutcome) void {
+    var arguments = sinty.AgentArguments(call)
+    const path = sinty.AgentText(&arguments, "path")
+    if !absolute(path) {
+        answerIntent(call, notAbsolute("path"))
+        return
+    }
+    answerIntent(call, run(path))
+}
+
+fn withPair(call sinty.AgentCall, run fn(String, String) intentOutcome) void {
+    var arguments = sinty.AgentArguments(call)
+    const to = sinty.AgentText(&arguments, "to")
+    if !absolute(to) {
+        answerIntent(call, notAbsolute("to"))
+        return
+    }
+    const from = sinty.AgentText(&arguments, "from")
+    if !absolute(from) {
+        answerIntent(call, notAbsolute("from"))
+        return
+    }
+    answerIntent(call, run(from, to))
+}
+
+fn makeFolder(path String) intentOutcome {
+    if entryExists(path) { return intentRefused(.Failed, path + " already exists") }
+    if gio.MkdirWithParents(path, 511) != 0 { return intentRefused(.Failed, gio.ErrorStringForErrno(gio.CurrentErrno())) }
+    pathResult(path)
+}
+
+fn moveFile(from String, to String) Result<void, gio.GioError> {
+    const source = concurrent.NewCancellationSource()
+    gio.FileMove(from, to, gio.FileCopyFlagsNone(), source.Token(), fn(done i64, total i64) void {
+        discard done
+        discard total
+    })
+}
+
+fn moveIntent(from String, to String) intentOutcome {
+    match moveFile(from, to) {
+        Ok(_): pathResult(to)
+        Err(problem): intentFailed(problem)
+    }
+}
+
+fn copyIntent(from String, to String) intentOutcome {
+    match gio.FileCopy(from, to, gio.FileCopyFlagsNone()) {
+        Ok(_): pathResult(to)
+        Err(problem): intentFailed(problem)
+    }
+}
+
+fn trashIntent(path String) intentOutcome {
+    match gio.FileTrash(path) {
+        Ok(_): pathResult(path)
+        Err(problem): intentFailed(problem)
+    }
+}
+
+fn deleteIntent(path String) intentOutcome {
+    const failed = if isRealDir(path) { gio.Rmdir(path) != 0 } else { gio.Unlink(path) != 0 }
+    if failed { return intentRefused(.Failed, gio.ErrorStringForErrno(gio.CurrentErrno())) }
+    pathResult(path)
+}
+
+/// How the names of a batch change.
+struct renameRule {
+    find String
+    instead String
+    pattern bool
+    keepExtension bool
+    changeCase String
+    hasCase bool
+    prefix String
+    suffix String
+    numbered bool
+    digits i32
+    atStart bool
+}
+
+fn renameRuleOf(call sinty.AgentCall, &arguments parsed.Object) renameRule {
+    const hasCase = hasArgument(call, "case")
+    const numbered = hasArgument(call, "number_from")
+    const find = sinty.AgentText(&arguments, "find")
+    const pattern = sinty.AgentBool(&arguments, "regex") && find != ""
+    renameRule {
+        find = find instead = sinty.AgentText(&arguments, "replace") pattern = pattern
+        keepExtension = !sinty.AgentBool(&arguments, "extension") changeCase = sinty.AgentText(&arguments, "case") hasCase = hasCase
+        prefix = sinty.AgentText(&arguments, "prefix") suffix = sinty.AgentText(&arguments, "suffix") numbered = numbered
+        digits = whole(sinty.AgentNumber(&arguments, "digits", 2, 1, 9)) atStart = sinty.AgentText(&arguments, "number_position") == "start"
+    }
+}
+
+fn stemLength(rule renameRule, name String) u64 {
+    const whole = text.ByteLen(name)
+    const dot = lastByte(name, 46)
+    if !rule.keepExtension || dot <= 0 { return whole }
+    const cut = u64.From(dot) else { return whole }
+    cut
+}
+
+/// The name a file gets, or the reason it cannot.
+fn newName(rule renameRule, name String, number i32) Result<String, String> {
+    const cut = stemLength(rule, name)
+    var stem = texts.Slice(name, 0, cut)
+    const extension = texts.Slice(name, cut, text.ByteLen(name))
+    if rule.pattern {
+        match gio.RegexReplace(rule.find, stem, rule.instead) {
+            Ok(changed): { stem = text.Copy(changed) }
+            Err(problem): { return .Err(text.Copy(problem.Message)) }
+        }
+    } else {
+        if rule.find != "" { stem = texts.Replace(stem, rule.find, rule.instead) }
+    }
+    if rule.hasCase {
+        if rule.changeCase != "lower" && rule.changeCase != "upper" { return .Err("case is lower or upper") }
+        stem = if rule.changeCase == "lower" { gio.Utf8Strdown(stem) } else { gio.Utf8Strup(stem) }
+    }
+    var numbered = ""
+    if rule.numbered {
+        numbered = format.I32(number)
+        while text.ByteLen(numbered) < numberWidth(rule.digits) { numbered = "0" + numbered }
+    }
+    const head = if rule.atStart { text.Copy(numbered) } else { "" }
+    const tail = if rule.atStart { "" } else { numbered }
+    .Ok(rule.prefix + head + stem + tail + rule.suffix + extension)
+}
+
+fn numberWidth(digits i32) u64 {
+    const width = u64.From(digits) else { return 2 }
+    width
+}
+
+/// The files of a batch: the ones given, or those of a folder that match a pattern.
+fn batchFiles(call sinty.AgentCall, &arguments parsed.Object) Result<texts.List, intentOutcome> {
+    match listArgument(&arguments, "paths") {
+        Some(paths): {
+            var index = 0
+            while index < paths.Len() {
+                if !absolute(paths.At(index)) { return .Err(wrongArgument("paths must be absolute")) }
+                index += 1
+            }
+            return .Ok(paths.Copy())
+        }
+        None: {}
+    }
+    if !hasArgument(call, "folder") { return .Err(wrongArgument("give paths, or folder with an optional pattern")) }
+    const folder = sinty.AgentText(&arguments, "folder")
+    if !absolute(folder) { return .Err(notAbsolute("folder")) }
+    const pattern = sinty.AgentText(&arguments, "pattern")
+    const names = folderNames(folder) else { return .Err(intentRefused(.Failed, folderProblem(folder))) }
+    var chosen = col.NewVec<String>()
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        if text.StartsWith(name, ".") || gio.FileTest(gio.BuildFilename(folder, name), gio.FileTestIsDir()) { continue }
+        if pattern == "" || gio.PatternMatchSimple(pattern, name) { chosen.Push(text.Copy(name)) }
+    }
+    chosen.Sort(fn(a String, b String) i32 { gio.Utf8CollateFilename(a, b) })
+    var files = texts.NewList()
+    chosen.Each(fn(position i32, name String) void capture(&files, folder) {
+        discard position
+        files.Append(gio.BuildFilename(folder, name))
+    })
+    .Ok($files)
+}
+
+fn siblingOf(path String, name String) String { gio.BuildFilename(gio.PathDirname(path), name) }
+
+/// The new paths of a batch, or why nothing is renamed.
+fn renamePlan(files texts.List, rule renameRule, first i32) Result<texts.List, intentOutcome> {
+    var plan = texts.NewList()
+    var index = 0
+    while index < files.Len() {
+        const path = files.At(index)
+        if !entryExists(path) { return .Err(intentRefused(.NotFound, "no file " + path)) }
+        const old = gio.PathBasename(path)
+        var name = ""
+        match newName(rule, old, first + index) {
+            Ok(found): { name = text.Copy(found) }
+            Err(problem): { return .Err(wrongArgument(problem)) }
+        }
+        if name == "" || text.Contains(name, "/") || name == "." || name == ".." {
+            return .Err(wrongArgument(old + " would get the name \"" + name + "\""))
+        }
+        const to = siblingOf(path, name)
+        if plan.Contains(to) { return .Err(intentRefused(.Failed, "two files would both be named " + name)) }
+        if to != path && entryExists(to) && !files.Contains(to) {
+            return .Err(intentRefused(.Failed, to + " already exists, nothing was renamed"))
+        }
+        plan.Append(to)
+        index += 1
+    }
+    .Ok($plan)
+}
+
+/// Renames in two steps, so that names can be swapped inside the batch.
+fn renameAll(files texts.List, plan texts.List) Result<void, gio.GioError> {
+    var staged = texts.NewList()
+    var index = 0
+    while index < files.Len() {
+        const path = files.At(index)
+        if text.Equal(plan.At(index), path) {
+            staged.Append(text.Copy(path))
+        } else {
+            const step = siblingOf(path, ".rename-" + texts.Slice(gio.UuidStringRandom(), 0, 8) + "-" + format.I32(index))
+            const moved = moveFile(path, step)
+            if moved.IsErr() { return moved }
+            staged.Append(step)
+        }
+        index += 1
+    }
+    index = 0
+    while index < files.Len() {
+        if !text.Equal(staged.At(index), plan.At(index)) {
+            const moved = moveFile(staged.At(index), plan.At(index))
+            if moved.IsErr() { return moved }
+        }
+        index += 1
+    }
+    .Ok
+}
+
+fn renameBatch(call sinty.AgentCall) intentOutcome {
+    var arguments = sinty.AgentArguments(call)
+    const files = batchFiles(call, &arguments) else problem { return problem }
+    if files.Len() == 0 { return intentRefused(.NotFound, "no file to rename") }
+    if files.Len() > 5000 { return wrongArgument("at most 5000 files at once") }
+    const rule = renameRuleOf(call, &arguments)
+    const first = whole(sinty.AgentNumber(&arguments, "number_from", 0, -1000000000, 1000000000))
+    const dry = sinty.AgentBool(&arguments, "dry_run")
+    const plan = renamePlan(files, rule, first) else problem { return problem }
+    if !dry {
+        match renameAll(files, plan) {
+            Ok(_): {}
+            Err(problem): { return intentFailed(problem) }
+        }
+    }
+    var list = json.NewWriter(false)
+    list.BeginArray()
+    var changed = 0
+    var verified = true
+    var index = 0
+    while index < files.Len() {
+        list.BeginObject()
+        list.SetMemberName("from")
+        list.AddStringValue(gio.PathBasename(files.At(index)))
+        list.SetMemberName("to")
+        list.AddStringValue(gio.PathBasename(plan.At(index)))
+        list.EndObject()
+        if !text.Equal(files.At(index), plan.At(index)) { changed += 1 }
+        if !dry { verified = verified && entryExists(plan.At(index)) }
+        index += 1
+    }
+    list.EndArray()
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    writer.SetMemberName("dry_run")
+    writer.AddBooleanValue(dry)
+    writer.SetMemberName("renamed")
+    writer.AddIntValue(if dry { 0 } else { i64.From(changed) })
+    writer.SetMemberName("verified")
+    writer.AddBooleanValue(verified)
+    writer.EndObject()
+    intentDone(withMember(writer.Text(), "files", list.Text()))
+}
+
+fn answerCompress(host sinty.AppHost, call sinty.AgentCall) void {
+    var arguments = sinty.AgentArguments(call)
+    const sources = listArgument(&arguments, "paths") else {
+        answerIntent(call, wrongArgument("paths is required"))
+        return
+    }
+    const to = sinty.AgentText(&arguments, "to")
+    const level = sinty.AgentText(&arguments, "level")
+    const refused = compressRefusal(sources, to, level)
+    match refused {
+        Some(problem): {
+            answerIntent(call, problem)
+            return
+        }
+        None: {}
+    }
+    const kept = sinty.KeepAgentCall(call)
+    const paths = sources.Copy()
+    host.Hold()
+    discard sinty.RunWithResult<intentOutcome>(fn() intentOutcome capture($paths, $to, $level) { compressNow(paths, to, level) },
+        fn(outcome intentOutcome) void capture(host, $kept) {
+            answerIntent(kept, outcome)
+            host.Release()
+        })
+}
+
+fn compressRefusal(sources texts.List, to String, level String) Option<intentOutcome> {
+    var index = 0
+    while index < sources.Len() {
+        const path = sources.At(index)
+        if !absolute(path) { return .Some(wrongArgument("paths must be absolute")) }
+        if !entryExists(path) { return .Some(intentRefused(.NotFound, "no file " + path)) }
+        index += 1
+    }
+    if sources.Len() == 0 { return .Some(wrongArgument("paths is empty")) }
+    if !absolute(to) { return .Some(notAbsolute("to")) }
+    if entryExists(to) { return .Some(intentRefused(.Failed, to + " already exists, it is never overwritten")) }
+    if !archiveKindFromName(gio.PathBasename(to)).CanWrite() {
+        return .Some(wrongArgument("give to a .zip, .7z, .tar, .tar.gz, .tar.bz2, .tar.xz or .tar.zst name"))
+    }
+    if level != "" && level != "store" && level != "fast" && level != "normal" && level != "best" {
+        return .Some(wrongArgument("level is store, fast, normal or best"))
+    }
+    .None
+}
+
+fn compressNow(paths texts.List, to String, level String) intentOutcome {
+    var creator = newArchiveCreator(paths.Copy(), to)
+    const kind = archiveKindFromName(gio.PathBasename(to))
+    creator.Kind = kind
+    if level == "store" { creator.Level = .Store }
+    if level == "fast" { creator.Level = .Fast }
+    if level == "best" { creator.Level = .Best }
+    match creator.Run() {
+        Ok(_): {}
+        Err(problem): { return intentRefused(.Failed, archiveErrorText(problem)) }
+    }
+    var verified = false
+    if entryExists(to) {
+        match listArchive(to, .None, .None) {
+            Ok(listing): { verified = listing.Entries.Len() > 0 }
+            Err(problem): { return intentRefused(.Failed, archiveErrorText(problem)) }
+        }
+    }
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    writer.SetMemberName("path")
+    writer.AddStringValue(to)
+    writer.SetMemberName("format")
+    writer.AddStringValue(kind.Label())
+    writer.SetMemberName("entries")
+    writer.AddIntValue(i64.From(creator.Entries))
+    writer.SetMemberName("bytes")
+    writer.AddIntValue(creator.TotalBytes)
+    writer.SetMemberName("verified")
+    writer.AddBooleanValue(verified)
+    writer.EndObject()
+    intentDone(writer.Text())
+}
+
+/// The folder a file would be tidied into, or "" when it stays.
+fn kindOf(contentType String, name String) String {
+    const low = gio.Utf8Strdown(name)
+    if system.CanPreviewImage(contentType) { return "Images" }
+    if text.StartsWith(contentType, "video/") { return "Videos" }
+    if text.StartsWith(contentType, "audio/") { return "Music" }
+    if isArchiveType(contentType) || isArchiveName(name) { return "Archives" }
+    if isDocumentType(contentType) { return "Documents" }
+    if contentType == "application/x-executable" || contentType == "application/vnd.appimage" { return "Installers" }
+    if endsWith(low, ".sxi") || endsWith(low, ".flatpakref") || endsWith(low, ".deb") || endsWith(low, ".rpm") { return "Installers" }
+    if text.StartsWith(contentType, "text/") || contentType == "application/json" || contentType == "application/xml" { return "Code" }
+    if contentType == "application/javascript" || contentType == "application/x-shellscript" { return "Code" }
+    ""
+}
+
+fn isDocumentType(contentType String) bool {
+    if text.StartsWith(contentType, "application/vnd.oasis.opendocument") { return true }
+    if text.StartsWith(contentType, "application/vnd.openxmlformats") { return true }
+    var known = texts.NewList()
+    known.Append("application/pdf")
+    known.Append("application/msword")
+    known.Append("application/rtf")
+    known.Append("text/markdown")
+    known.Append("text/plain")
+    known.Append("application/vnd.ms-excel")
+    known.Append("application/vnd.ms-powerpoint")
+    known.Append("text/csv")
+    known.Contains(contentType)
+}
+
+struct folderCount implements col.Cloner<folderCount> {
+    name String
+    count i64
+
+    fn Clone(self) folderCount { folderCount { name = text.Copy(self.name) count = self.count } }
+}
+
+fn proposeTidy(root String, byYear bool) intentOutcome {
+    const names = folderNames(root) else { return intentRefused(.Failed, folderProblem(root)) }
+    const hiddenHere = hiddenNames(root)
+    var moves = json.NewWriter(false)
+    moves.BeginArray()
+    var counts = col.NewVec<folderCount>()
+    var left i64 = 0
+    var planned = 0
+    var index = 0
+    while index < names.Len() && planned < 2000 {
+        const name = names.At(index)
+        index += 1
+        if text.StartsWith(name, ".") || hiddenHere.Contains(name) { continue }
+        const path = gio.BuildFilename(root, name)
+        const info = gio.Lstat(path) else { continue }
+        if !modeIsRegular(info.Mode) { continue }
+        const kind = kindOf(contentTypeOf(path), name)
+        if kind == "" {
+            left += 1
+            continue
+        }
+        var folder = text.Copy(kind)
+        if byYear {
+            match gio.NewDateTimeFromUnixLocal(info.Mtime) {
+                Some(moment): { folder = gio.BuildFilename(kind, format.I32(moment.GetYear())) }
+                None: {}
+            }
+        }
+        moves.BeginObject()
+        moves.SetMemberName("from")
+        moves.AddStringValue(path)
+        moves.SetMemberName("to")
+        moves.AddStringValue(gio.BuildFilename(gio.BuildFilename(root, folder), name))
+        moves.EndObject()
+        planned += 1
+        countFolder(&counts, folder)
+    }
+    moves.EndArray()
+    counts.Sort(fn(a folderCount, b folderCount) i32 { gio.Utf8Collate(a.name, b.name) })
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    writer.SetMemberName("folder")
+    writer.AddStringValue(root)
+    writer.SetMemberName("folders")
+    writer.BeginObject()
+    index = 0
+    while index < counts.Len() {
+        const entry = col.At(counts, index)
+        writer.SetMemberName(entry.name)
+        writer.AddIntValue(entry.count)
+        index += 1
+    }
+    writer.EndObject()
+    writer.SetMemberName("left_in_place")
+    writer.AddIntValue(left)
+    writer.EndObject()
+    intentDone(withMember(writer.Text(), "moves", moves.Text()))
+}
+
+fn countFolder(&counts col.Vec<folderCount>, name String) void {
+    var index = 0
+    while index < counts.Len() {
+        var same = false
+        counts.Edit(index, fn(&entry folderCount) void capture(name, &same) {
+            same = text.Equal(entry.name, name)
+            if same { entry.count += 1 }
+        })
+        if same { return }
+        index += 1
+    }
+    counts.Push(folderCount { name = text.Copy(name) count = 1 })
+}
+
+fn answerShare(host sinty.AppHost, call sinty.AgentCall) void {
+    var arguments = sinty.AgentArguments(call)
+    const paths = listArgument(&arguments, "paths") else {
+        answerIntent(call, wrongArgument("paths is required"))
+        return
+    }
+    var index = 0
+    while index < paths.Len() {
+        const path = paths.At(index)
+        index += 1
+        if !absolute(path) {
+            answerIntent(call, wrongArgument("paths must be absolute"))
+            return
+        }
+        if !gio.FileTest(path, gio.FileTestIsRegular()) {
+            answerIntent(call, intentRefused(.NotFound, path + " is not a file"))
+            return
+        }
+    }
+    if paths.Len() == 0 {
+        answerIntent(call, wrongArgument("paths is empty"))
+        return
+    }
+    const device = sinty.AgentText(&arguments, "device")
+    if device == "" {
+        shareFiles(paths)
+        var writer = json.NewWriter(false)
+        writer.BeginObject()
+        writer.SetMemberName("files")
+        writer.AddIntValue(i64.From(paths.Len()))
+        writer.SetMemberName("shown")
+        writer.AddStringValue("the share sheet is open on screen, the person picks where")
+        writer.EndObject()
+        sinty.ReplyIntent(call, writer.Text())
+        return
+    }
+    shareNearby(host, sinty.KeepAgentCall(call), paths, device)
+}
+
+fn shareNearby(host sinty.AppHost, $call sinty.AgentCall, paths texts.List, device String) void {
+    host.Hold()
+    const wanted = text.Copy(device)
+    const files = paths.Copy()
+    var waiting = true
+    discard services.NearbyClientDefault().ConnectChanged(fn() void capture(host, $call, $wanted, $files, var waiting) {
+        if !waiting { return }
+        waiting = false
+        sendNearby(host, call, files, wanted)
+    })
+    services.NearbyClientDefault().Refresh()
+}
+
+fn sendNearby(host sinty.AppHost, call sinty.AgentCall, files texts.List, device String) void {
+    const usable = services.NearbyClientDefault().UsableDevices()
+    var names = texts.NewList()
+    var target Option<services.NearbyDevice> = .None
+    var index = 0
+    while index < usable.Len() {
+        const found = col.At(usable, index)
+        names.Append(text.Copy(found.Name))
+        if text.Equal(found.Id, device) || gio.Utf8Strdown(found.Name) == gio.Utf8Strdown(device) { target = .Some(found.Clone()) }
+        index += 1
+    }
+    const chosen = target else {
+        const problem = if names.Len() > 0 {
+            "no Nearby device " + device + "; reachable: " + texts.Join(names, ", ")
+        } else {
+            "no paired Nearby device is reachable"
+        }
+        answerIntent(call, intentRefused(.NotFound, problem))
+        host.Release()
+        return
+    }
+    const kept = sinty.KeepAgentCall(call)
+    const name = text.Copy(chosen.Name)
+    const count = i64.From(files.Len())
+    services.NearbyClientDefault().ShareFiles(chosen.Id, urisOf(files), fn(transfer String, problem String) void capture(host, $kept, $name, count) {
+        if problem != "" {
+            answerIntent(kept, intentRefused(.Failed, problem))
+            host.Release()
+            return
+        }
+        var writer = json.NewWriter(false)
+        writer.BeginObject()
+        writer.SetMemberName("files")
+        writer.AddIntValue(count)
+        writer.SetMemberName("device")
+        writer.AddStringValue(name)
+        writer.SetMemberName("transfer")
+        writer.AddStringValue(transfer)
+        writer.EndObject()
+        sinty.ReplyIntent(kept, writer.Text())
+        host.Release()
+    })
+}
+
+fn installIntents(host sinty.AppHost) void {
+    host.AddIntent("files_list", "List a folder.", pathSchema(), .Read, fn(call sinty.AgentCall) void { answerList(call) })
+    host.AddIntent("files_show", "Show a file or a folder in a window.", pathSchema(), .Read, fn(call sinty.AgentCall) void capture(host) {
+        withPath(call, fn(path String) intentOutcome capture(host) {
+            openFromOutside(host, path)
+            pathResult(path)
+        })
+    })
+    host.AddIntent("files_mkdir", "Create a folder.", pathSchema(), .Undoable, fn(call sinty.AgentCall) void {
+        withPath(call, fn(path String) intentOutcome { makeFolder(path) })
+    })
+    host.AddIntent("files_copy", "Copy a file. It never overwrites.", pairSchema(), .Undoable, fn(call sinty.AgentCall) void {
+        withPair(call, fn(from String, to String) intentOutcome { copyIntent(from, to) })
+    })
+    host.AddIntent("files_move", "Move or rename a file. It never overwrites.", pairSchema(), .Undoable, fn(call sinty.AgentCall) void {
+        withPair(call, fn(from String, to String) intentOutcome { moveIntent(from, to) })
+    })
+    host.AddIntent("files_trash", "Move a file to the trash.", pathSchema(), .Undoable, fn(call sinty.AgentCall) void {
+        withPath(call, fn(path String) intentOutcome { trashIntent(path) })
+    })
+    host.AddIntent("files_search", "Search a folder and its subfolders for files: name holds words the file name must all contain, pattern is a glob such as *.pdf, type a content type prefix such as image/ or application/pdf, sizes in bytes, modified_after an ISO 8601 date. Hidden files and folders are left out unless asked.",
+        "{\"type\":\"object\",\"properties\":{\"folder\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"},\"min_size\":{\"type\":\"integer\"},\"max_size\":{\"type\":\"integer\"},\"modified_after\":{\"type\":\"string\"},\"folders\":{\"type\":\"boolean\"},\"hidden\":{\"type\":\"boolean\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"folder\"]}",
+        .Read, fn(call sinty.AgentCall) void capture(host) { answerSearch(host, call) })
+    host.AddIntent("files_rename_batch", "Rename many files at once. Take paths, or every file of folder matching pattern (a glob). Each name, without its extension unless extension is true, gets find replaced (regex true for a regular expression, $1 for groups), case lower or upper, then prefix, suffix and a counter from number_from with digits, placed at the end or at the start (number_position). dry_run shows the new names without renaming. Nothing is renamed if any new name clashes.",
+        "{\"type\":\"object\",\"properties\":{\"paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"folder\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"},\"find\":{\"type\":\"string\"},\"replace\":{\"type\":\"string\"},\"regex\":{\"type\":\"boolean\"},\"case\":{\"type\":\"string\",\"enum\":[\"lower\",\"upper\"]},\"prefix\":{\"type\":\"string\"},\"suffix\":{\"type\":\"string\"},\"number_from\":{\"type\":\"integer\"},\"digits\":{\"type\":\"integer\"},\"number_position\":{\"type\":\"string\",\"enum\":[\"start\",\"end\"]},\"extension\":{\"type\":\"boolean\"},\"dry_run\":{\"type\":\"boolean\"}}}",
+        .Undoable, fn(call sinty.AgentCall) void {
+            answerIntent(call, renameBatch(call))
+        })
+    host.AddIntent("files_compress", "Pack files and folders into a new archive; the extension of to picks the format (zip, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst). level is store, fast, normal or best. It never overwrites.",
+        "{\"type\":\"object\",\"properties\":{\"paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"to\":{\"type\":\"string\"},\"level\":{\"type\":\"string\",\"enum\":[\"store\",\"fast\",\"normal\",\"best\"]}},\"required\":[\"paths\",\"to\"]}",
+        .Undoable, fn(call sinty.AgentCall) void capture(host) { answerCompress(host, call) })
+    host.AddIntent("files_organize_propose", "Propose how to tidy a folder: which loose files would go into Images, Videos, Music, Documents, Archives, Installers or Code subfolders, optionally split by year. Nothing is moved; files_move does it once the person agrees.",
+        "{\"type\":\"object\",\"properties\":{\"folder\":{\"type\":\"string\"},\"by_year\":{\"type\":\"boolean\"}},\"required\":[\"folder\"]}",
+        .Read, fn(call sinty.AgentCall) void {
+            var arguments = sinty.AgentArguments(call)
+            const root = sinty.AgentText(&arguments, "folder")
+            if !absolute(root) {
+                answerIntent(call, notAbsolute("folder"))
+                return
+            }
+            answerIntent(call, proposeTidy(root, sinty.AgentBool(&arguments, "by_year")))
+        })
+    host.AddIntent("files_share", "Share files. With device, send them to that paired Nearby device by name; without it, open the share sheet on screen so the person picks the destination.",
+        "{\"type\":\"object\",\"properties\":{\"paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"device\":{\"type\":\"string\"}},\"required\":[\"paths\"]}",
+        .Irreversible, fn(call sinty.AgentCall) void capture(host) { answerShare(host, call) })
+    host.AddIntent("files_delete", "Delete a file or an empty folder for good.", pathSchema(), .Irreversible, fn(call sinty.AgentCall) void {
+        withPath(call, fn(path String) intentOutcome { deleteIntent(path) })
+    })
+}

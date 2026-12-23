@@ -1,0 +1,48 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+
+struct cellAvatar implements col.Cloner<cellAvatar> {
+    picture sinty.AvatarPicture
+
+    fn Clone(self) cellAvatar { cellAvatar { picture = self.picture } }
+}
+
+@threadlocal
+var cellAvatars col.Map<cellAvatar> = col.NewMap<cellAvatar>()
+
+@threadlocal
+var gridCells col.Map<gridCell> = col.NewMap<gridCell>()
+
+/// Remembers the picture of the owner that a cell shows until the cell goes away.
+fn keepAvatar(box sit.Box, picture sinty.AvatarPicture) void {
+    const name = sinty.WidgetKey(box)
+    cellAvatars.Edit(fn(&avatars col.Map<cellAvatar>) void capture(name, picture) { avatars.Set(name, cellAvatar { picture = picture }) })
+    discard box.OnDestroy(fn() void capture($name) {
+        cellAvatars.Edit(fn(&avatars col.Map<cellAvatar>) void capture(name) { discard avatars.Remove(name) })
+    })
+}
+
+/// Shows the picture of the owner, or hides it for "".
+fn showAvatar(box sit.Widget, path String) void {
+    const name = sinty.WidgetKey(box)
+    const held = cellAvatars.With(fn(avatars col.Map<cellAvatar>) Option<cellAvatar> capture(name) { col.Get(avatars, name) })
+    const avatar = held else { return }
+    if path != "" { avatar.picture.SetFromFile(path) }
+    avatar.picture.AsWidget().SetVisible(path != "")
+}
+
+fn keepGridCell(box sit.Box, cell gridCell) void {
+    const name = sinty.WidgetKey(box)
+    gridCells.Edit(fn(&cells col.Map<gridCell>) void capture(name, cell) { cells.Set(name, cell.Clone()) })
+    discard box.OnDestroy(fn() void capture($name) {
+        gridCells.Edit(fn(&cells col.Map<gridCell>) void capture(name) { discard cells.Remove(name) })
+    })
+}
+
+fn gridCellOf(box sit.Widget) Option<gridCell> {
+    const name = sinty.WidgetKey(box)
+    gridCells.With(fn(cells col.Map<gridCell>) Option<gridCell> capture(name) { col.Get(cells, name) })
+}

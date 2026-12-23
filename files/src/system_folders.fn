@@ -1,0 +1,27 @@
+package main
+
+import std.text
+import texts
+
+/// Tells whether a folder belongs to the system rather than to a person.
+fn systemFolderHolds(path String, home String) bool {
+    if !text.StartsWith(path, "/") return false
+    if path == home || text.StartsWith(path, home + "/") return false
+    if path == "/" return true
+    if text.StartsWith(home, path + "/") return false
+    const parts = texts.Split(texts.Slice(path, 1, text.ByteLen(path)), 47)
+    const first = parts.At(0)
+    const whole = texts.Split("usr etc boot efi sys proc dev bin sbin lib lib32 lib64 opt root sysroot ostree", 32)
+    if whole.Contains(first) return true
+    if first == "var" {
+        if parts.Len() == 1 return true
+        const second = parts.At(1)
+        return second != "home" && second != "mnt" && second != "tmp"
+    }
+    if first == "run" {
+        if parts.Len() == 1 return true
+        const second = parts.At(1)
+        return second != "media" && second != "user"
+    }
+    false
+}

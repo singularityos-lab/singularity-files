@@ -1,0 +1,200 @@
+package main
+
+import gvariant
+import sinty
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+fn filesMenu() sit.Menu {
+    const menu = sit.NewMenu()
+    const file = sit.NewMenu()
+    file.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("New Window"), "app.new-window"), sinty.NewMenuLine(tr("New Folder…"), "app.new-folder")
+    ]))
+    file.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Open"), "app.open"), sinty.NewMenuLine(tr("Open Terminal Here"), "app.open-terminal")
+    ]))
+    file.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Rename"), "app.rename"), sinty.NewMenuLine(tr("Move to Trash"), "app.trash"),
+        sinty.NewMenuLine(tr("Empty Trash"), "app.empty-trash")
+    ]))
+    file.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Share…"), "app.share"), sinty.NewMenuLine(tr("Properties"), "app.properties")
+    ]))
+    file.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Close Window"), "win.close"), sinty.NewMenuLine(tr("Quit"), "app.quit")
+    ]))
+    menu.AppendSubmenu(.Some(tr("File")), file)
+    const change = sit.NewMenu()
+    change.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Cut"), "app.cut"), sinty.NewMenuLine(tr("Copy"), "app.copy"), sinty.NewMenuLine(tr("Paste"), "app.paste")
+    ]))
+    change.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Select All"), "app.select-all"), sinty.NewMenuLine(tr("Find"), "app.find")
+    ]))
+    change.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(tr("Settings"), "app.settings")]))
+    menu.AppendSubmenu(.Some(tr("Edit")), change)
+    menu.AppendSubmenu(.Some(tr("View")), viewMenu())
+    menu.AppendSubmenu(.Some(tr("Go")), goMenu())
+    menu
+}
+
+fn viewMenu() sit.Menu {
+    const shown = sit.NewMenu()
+    shown.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Grid View"), "app.view-mode('grid')"), sinty.NewMenuLine(tr("List View"), "app.view-mode('list')"),
+        sinty.NewMenuLine(tr("Column View"), "app.view-mode('column')")
+    ]))
+    const sorting = sit.NewMenu()
+    sorting.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Name"), "app.sort-by('name')"), sinty.NewMenuLine(tr("Size"), "app.sort-by('size')"),
+        sinty.NewMenuLine(tr("Type"), "app.sort-by('type')"), sinty.NewMenuLine(tr("Date Modified"), "app.sort-by('date')")
+    ]))
+    sorting.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(tr("Reverse Order"), "app.sort-descending")]))
+    const order = sit.NewMenu()
+    order.AppendSubmenu(.Some(tr("Sort By")), sorting)
+    order.Append(.Some(tr("Show Hidden Files")), .Some("app.show-hidden"))
+    shown.AppendSection(.None, order)
+    shown.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Zoom In"), "app.zoom-in"), sinty.NewMenuLine(tr("Zoom Out"), "app.zoom-out"),
+        sinty.NewMenuLine(tr("Actual Size"), "app.zoom-reset")
+    ]))
+    shown.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Reload"), "app.reload"), sinty.NewMenuLine(tr("Show Sidebar"), "win.toggle-sidebar")
+    ]))
+    shown
+}
+
+fn goMenu() sit.Menu {
+    const places = sit.NewMenu()
+    places.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Back"), "app.go-back"), sinty.NewMenuLine(tr("Forward"), "app.go-forward"),
+        sinty.NewMenuLine(tr("Enclosing Folder"), "app.go-up"), sinty.NewMenuLine(tr("Enter Location"), "app.location")
+    ]))
+    places.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Recent"), "app.go-to('recent')"), sinty.NewMenuLine(tr("Home"), "app.go-to('home')"),
+        sinty.NewMenuLine(tr("Documents"), "app.go-to('documents')"), sinty.NewMenuLine(tr("Downloads"), "app.go-to('downloads')"),
+        sinty.NewMenuLine(tr("Pictures"), "app.go-to('pictures')"), sinty.NewMenuLine(tr("Music"), "app.go-to('music')"),
+        sinty.NewMenuLine(tr("Videos"), "app.go-to('videos')")
+    ]))
+    places.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Trash"), "app.go-to('trash')"), sinty.NewMenuLine(tr("Network"), "app.go-to('network')")
+    ]))
+    places
+}
+
+fn setAccels(application sinty.Application) void {
+    application.SetAccels("win.toggle-sidebar", ["F9"])
+    application.SetAccels("win.close", ["<Control>w"])
+    application.SetAccels("app.new-window", ["<Control>n"])
+    application.SetAccels("app.new-folder", ["<Control><Shift>n"])
+    application.SetAccels("app.rename", ["F2"])
+    application.SetAccels("app.cut", ["<Control>x"])
+    application.SetAccels("app.copy", ["<Control>c"])
+    application.SetAccels("app.paste", ["<Control>v"])
+    application.SetAccels("app.select-all", ["<Control>a"])
+    application.SetAccels("app.find", ["<Control>f"])
+    application.SetAccels("app.settings", ["<Control>comma"])
+    application.SetAccels("app.show-hidden", ["<Control>h"])
+    application.SetAccels("app.zoom-in", ["<Control>plus", "<Control>equal", "<Control>KP_Add"])
+    application.SetAccels("app.zoom-out", ["<Control>minus", "<Control>KP_Subtract"])
+    application.SetAccels("app.zoom-reset", ["<Control>0", "<Control>KP_0"])
+    application.SetAccels("app.reload", ["F5"])
+    application.SetAccels("app.go-back", ["<Alt>Left"])
+    application.SetAccels("app.go-forward", ["<Alt>Right"])
+    application.SetAccels("app.go-up", ["<Alt>Up"])
+    application.SetAccels("app.location", ["<Control>l", "<Control>p"])
+    application.SetAccels("app.go-to::home", ["<Alt>Home"])
+}
+
+/// Adds a command whose state is a text of the settings.
+fn addChoice(application sinty.Application, name String, key String) void {
+    const command = sit.NewSimpleActionStateful(name, .Some("s"), gvariant.String(prefs().GetString(key)))
+    const setting = text.Copy(key)
+    discard command.OnActivate(fn(value Option<gvariant.Variant>) void capture($setting) {
+        const chosen = value else { return }
+        discard prefs().SetString(setting, chosen.Text())
+    })
+    discard prefs().OnChanged(key, fn(changed String) void capture(command) { command.SetState(gvariant.String(prefs().GetString(changed))) })
+    application.Native.AddAction(command)
+}
+
+/// Adds a command that switches something and shows whether it is on.
+fn addSwitch(application sinty.Application, name String, key String, $read fn() bool, $flip fn() void) void {
+    const command = sit.NewSimpleActionStateful(name, .None, gvariant.Bool(read()))
+    discard command.OnActivate(fn(value Option<gvariant.Variant>) void capture($flip) {
+        discard value
+        flip()
+    })
+    discard prefs().OnChanged(key, fn(changed String) void capture(command, $read) {
+        discard changed
+        command.SetState(gvariant.Bool(read()))
+    })
+    application.Native.AddAction(command)
+}
+
+fn sortsDown() bool { prefs().GetString("sort-order") == "descending" }
+
+fn setupMenu(host sinty.AppHost) void {
+    const application = host.Application
+    application.SetMenubar(filesMenu())
+    setAccels(application)
+    discard host.AddCommand("new-window", fn() void { openNewWindow() })
+    discard host.AddCommand("new-folder", fn() void { showNewFolderDialog() })
+    discard host.AddCommand("open-terminal", fn() void { launchTerminal() })
+    discard host.AddValueCommand("share-files", "as", fn(value sinty.Variant) void {
+        const uris = value.Strings()
+        shareFiles(locationsFrom(uris))
+    })
+    discard host.AddCommand("properties", fn() void { showProperties(.None) })
+    discard host.AddCommand("quit", fn() void capture(host) {
+        cleanArchiveViews()
+        host.Quit()
+    })
+    discard host.AddCommand("select-all", fn() void { selectAllFiles() })
+    discard host.AddCommand("find", fn() void { openSearch() })
+    discard host.AddCommand("settings", fn() void { discard sinty.OpenAppSettings("dev.sinty.files") })
+    addChoice(application, "view-mode", "view-mode")
+    addChoice(application, "sort-by", "sort-method")
+    addSwitch(application, "sort-descending", "sort-order", fn() bool { sortsDown() }, fn() void {
+        discard prefs().SetString("sort-order", if sortsDown() { "ascending" } else { "descending" })
+    })
+    addSwitch(application, "show-hidden", "show-hidden", fn() bool { prefs().GetBoolean("show-hidden") }, fn() void { toggleHidden() })
+    discard host.AddCommand("zoom-in", fn() void { zoomIn() })
+    discard host.AddCommand("zoom-out", fn() void { zoomOut() })
+    discard host.AddCommand("zoom-reset", fn() void { zoomReset() })
+    discard host.AddCommand("reload", fn() void {
+        if currentFolder() != "" && !refreshColumns() { refreshFolder() }
+    })
+    discard host.AddCommand("location", fn() void { openLocationEntry() })
+    discard host.AddValueCommand("go-to", "s", fn(value sinty.Variant) void { goToPlace(value.Text()) })
+    const kept = menuCommands {
+        open = host.AddCommand("open", fn() void { openSelected() })
+        rename = host.AddCommand("rename", fn() void { discard renameSelected() })
+        trash = host.AddCommand("trash", fn() void { trashSelected() })
+        emptyTrash = host.AddCommand("empty-trash", fn() void { emptyTrash() })
+        cut = host.AddCommand("cut", fn() void { if !editableCommand("clipboard.cut") { copySelected(true) } })
+        copy = host.AddCommand("copy", fn() void { if !editableCommand("clipboard.copy") { copySelected(false) } })
+        paste = host.AddCommand("paste", fn() void { if !editableCommand("clipboard.paste") { pasteFiles() } })
+        back = host.AddCommand("go-back", fn() void { goBack() })
+        forward = host.AddCommand("go-forward", fn() void { goForward() })
+        up = host.AddCommand("go-up", fn() void { goUp() })
+        share = host.AddCommand("share", fn() void { shareFiles(selectedLocations()) })
+        copyLink = host.AddCommand("copy-link", fn() void { copyLinkFiles(selectedLocations()) })
+    }
+    commands.Edit(fn(&held Option<menuCommands>) void capture(kept) { held = .Some(kept) })
+    updateMenuActions()
+}
+
+/// Turns addresses into the locations this application works with.
+fn locationsFrom(uris texts.List) texts.List {
+    var list = texts.NewList()
+    var index = 0
+    while index < uris.Len() {
+        list.Append(locationOf(uris.At(index)))
+        index += 1
+    }
+    list
+}
