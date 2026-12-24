@@ -448,7 +448,7 @@ fn listStorage() col.Vec<storageEntry> {
     var seen = texts.NewList()
     monitor.Volumes().Each(fn(index i32, volume services.Volume) void capture(&entries, &seen) {
         discard index
-        const icon = driveIcon(volume.Icons)
+        const icon = if volume.Padlock { "drive-removable-media" } else { driveIcon(volume.Icons) }
         const name = if volume.Name != "" { text.Copy(volume.Name) } else { tr("Volume") }
         if volume.MountPoint == "/" return
         if volume.MountPoint != "" {
