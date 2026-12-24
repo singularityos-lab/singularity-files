@@ -428,6 +428,7 @@ fn specialPath(directory gio.UserDirectory) String {
 }
 
 fn clearBox(box sit.Box) void {
+    sit.ReleaseChildren(box)
     while true {
         const child = box.GetFirstChild() else { break }
         box.Remove(child)
@@ -654,6 +655,7 @@ fn expandHome(value String) String {
 
 fn updatePathCompletions() void {
     const ui = shownUi() else { return }
+    sit.ReleaseChildren(ui.CompletionList)
     ui.CompletionList.RemoveAll()
     const typed = expandHome(ui.PathEntry.GetText())
     if typed == "" {

@@ -657,6 +657,7 @@ fn showDisksPage() void {
     stopWatching()
     clearBox(ui.PathBar)
     appendPathRoot(ui.PathBar, "drive-harddisk-symbolic", "Disks", fn() void { showDisksPage() })
+    sit.ReleaseChildren(ui.DisksBox)
     ui.DisksBox.RemoveAll()
     setCurrentFolder("")
     updateMenuActions()
