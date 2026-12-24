@@ -214,11 +214,7 @@ fn withQuota(line sit.Box, drive services.CloudMount) sit.WidgetRef {
     bar.SetMarginEnd(12)
     bar.SetMarginBottom(2)
     bar.AddCssClass("disk-usage-bar")
-    if share > 0.9 {
-        bar.AddCssClass("disk-usage-high")
-    } else {
-        if share > 0.75 { bar.AddCssClass("disk-usage-moderate") }
-    }
+    markNearlyFull(bar, share)
     bar.SetCanTarget(false)
     outer.Append(bar)
     outer.AsWidget()

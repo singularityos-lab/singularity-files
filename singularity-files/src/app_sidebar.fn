@@ -558,15 +558,7 @@ fn addDiskButton(box sit.Box, name String, path String, iconName String) void {
         const share = usedShare(usage)
         bar.SetValue(share)
         bar.SetVisible(true)
-        if share > 0.9 {
-            bar.RemoveCssClass("disk-usage-moderate")
-            bar.AddCssClass("disk-usage-high")
-            return
-        }
-        if share > 0.75 {
-            bar.RemoveCssClass("disk-usage-high")
-            bar.AddCssClass("disk-usage-moderate")
-        }
+        markNearlyFull(bar, share)
     })
 }
 
@@ -577,6 +569,17 @@ fn usageBar() sit.LevelBar {
     bar.SetValue(0.0)
     bar.AddCssClass("disk-usage-bar")
     bar
+}
+
+fn markNearlyFull(bar sit.LevelBar, share f64) void {
+    if share > 0.95 { bar.AddCssClass("disk-usage-high") } else { bar.RemoveCssClass("disk-usage-high") }
+}
+
+/// Splits what is written under a disk into the space in use and the space left.
+fn usageLines(usage diskUsage) String {
+    gio.StrdupPrintf(tr("%s of %s used"), [
+        gio.PrintfS(gio.FormatSize(usage.total - usage.free)), gio.PrintfS(gio.FormatSize(usage.total))
+    ]) + "\n" + gio.StrdupPrintf(tr("%s free"), [gio.PrintfS(gio.FormatSize(usage.free))])
 }
 
 fn conditionRank(condition services.DriveCondition) i32 {
@@ -712,7 +715,7 @@ fn placeDiskCard(box sit.FlowBox, body sit.Box) sit.Button {
     const button = sit.NewButton()
     button.SetHasFrame(true)
     button.AddCssClass("disk-card")
-    button.SetSizeRequest(160, 160)
+    button.SetSizeRequest(196, 172)
     button.SetChild(body)
     const child = sit.NewFlowBoxChild()
     child.SetChild(button)
@@ -729,6 +732,9 @@ fn addDiskCard(box sit.FlowBox, name String, path String, iconName String, measu
     const bar = usageBar()
     body.Append(bar)
     const size = diskCaption("")
+    size.AddCssClass("caption")
+    size.SetMaxWidthChars(28)
+    size.SetJustify(.Center)
     body.Append(size)
     const button = placeDiskCard(box, body)
     const place = text.Copy(path)
@@ -736,10 +742,14 @@ fn addDiskCard(box sit.FlowBox, name String, path String, iconName String, measu
     const device = deviceForPath(path)
     if device != "" { showDriveHealth(body, button, device) }
     readUsage(measured, fn(usage diskUsage) void capture(bar, size) {
-        if usage.total > 0 { bar.SetValue(usedShare(usage)) }
-        size.SetLabel(gio.StrdupPrintf(tr("%s free of %s"), [
-            gio.PrintfS(gio.FormatSize(usage.free)), gio.PrintfS(gio.FormatSize(usage.total))
-        ]))
+        if usage.total == 0 || usage.free > usage.total {
+            bar.SetVisible(false)
+            return
+        }
+        const share = usedShare(usage)
+        bar.SetValue(share)
+        markNearlyFull(bar, share)
+        size.SetLabel(usageLines(usage))
     })
 }
 
