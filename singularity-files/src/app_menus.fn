@@ -438,6 +438,7 @@ fn releaseOnClose(popover sit.Popover) void {
     discard popover.OnClosed(fn() void capture(popover) {
         discard sit.AddIdle(200, fn() bool capture(popover) {
             popover.Unparent()
+            sit.ReleaseWidget(popover)
             false
         })
     })

@@ -143,12 +143,14 @@ fn renamesIn(held Option<inlineRename>, name String) bool {
 fn restoreInlineLabel() void {
     const change = takeRenaming() else { return }
     swapInBox(change.row, change.entry, change.label)
+    sit.ReleaseWidget(change.entry)
 }
 
 fn commitInlineRename() void {
     const change = takeRenaming() else { return }
     const name = texts.Trim(change.entry.GetText())
     swapInBox(change.row, change.entry, change.label)
+    sit.ReleaseWidget(change.entry)
     if name == "" || name == change.name return
     match renameTo(change.location, name) {
         Ok: refreshFolder()
