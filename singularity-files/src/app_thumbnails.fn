@@ -31,24 +31,46 @@ struct pictureState {
     jobs col.Map<pictureJob>
     frames col.Map<sit.Paintable>
     order texts.List
+    stamps col.Map<i64>
+    stamped texts.List
     watched bool
 }
 
 @threadlocal
 var pictures pictureState = pictureState {
-    jobs = col.NewMap<pictureJob>() frames = col.NewMap<sit.Paintable>() order = texts.NewList() watched = false
+    jobs = col.NewMap<pictureJob>() frames = col.NewMap<sit.Paintable>() order = texts.NewList()
+    stamps = col.NewMap<i64>() stamped = texts.NewList() watched = false
 }
 
 fn mostFrames() i32 { 400 }
 
-fn rememberFrame(key String, frame sit.Paintable) void {
-    pictures.Edit(fn(&s pictureState) void capture(key, frame) {
+/// Keeps a drawn frame to show it again. A picture without a frame stays with the thumbnail store, which is asked again.
+fn rememberFrame(key String, contentType String, frame sit.Paintable) void {
+    if thumbnailStyleFor(contentType) == .Plain return
+    sit.HoldPaintable(frame)
+    var dropped = col.NewVec<sit.Paintable>()
+    pictures.Edit(fn(&s pictureState) void capture(key, frame, &dropped) {
         if !s.frames.Has(key) { s.order.Append(text.Copy(key)) }
+        dropFrame(&s, key, &dropped)
         s.frames.Set(key, frame)
         while s.order.Len() > mostFrames() {
-            discard s.frames.Remove(s.order.At(0))
+            const oldest = text.Copy(s.order.At(0))
+            dropFrame(&s, oldest, &dropped)
             s.order = s.order.WithoutAt(0)
         }
+    })
+    giveBackFrames(dropped)
+}
+
+fn dropFrame(&s pictureState, key String, &dropped col.Vec<sit.Paintable>) void {
+    const known = s.frames.Remove(key) else { return }
+    dropped.Push(known)
+}
+
+fn giveBackFrames(dropped col.Vec<sit.Paintable>) void {
+    dropped.Each(fn(index i32, frame sit.Paintable) void {
+        discard index
+        sit.ReleasePaintable(frame)
     })
 }
 
@@ -62,6 +84,30 @@ fn rememberedFrame(key String) Option<sit.Paintable> {
 
 fn jobOf(name String) Option<pictureJob> {
     pictures.With(fn(s pictureState) Option<pictureJob> capture(name) { col.Get(s.jobs, name) })
+}
+
+fn mostStamps() i32 { 2048 }
+
+/// Forgets the stored picture of a file that changed since it was last shown.
+fn noteFileTime(path String, modified i64) void {
+    const stale = pictures.Edit(fn(&s pictureState) String capture(path, modified) {
+        var known Option<i64> = .None
+        discard s.stamps.Visit(path, fn(before i64) void capture(&known) { known = .Some(before) })
+        s.stamps.Set(path, modified)
+        match known {
+            Some(before): {
+                if before == modified return ""
+                return text.Copy(path)
+            }
+            None: s.stamped.Append(text.Copy(path))
+        }
+        if s.stamped.Len() <= mostStamps() return ""
+        const oldest = text.Copy(s.stamped.At(0))
+        s.stamped = s.stamped.WithoutAt(0)
+        discard s.stamps.Remove(oldest)
+        oldest
+    })
+    if stale != "" { media.ForgetThumbnail(stale) }
 }
 
 /// Lets go of the picture an image waits for.
@@ -94,6 +140,7 @@ fn bindThumbnail(image sit.Image, spinner Option<sit.Spinner>, item FileItem, si
     if !prefs().GetBoolean("show-previews") return
     const path = item.Path()
     if path == "" return
+    noteFileTime(path, item.Modified)
     match iconProviderFor(path, item.ContentType) {
         Some(provider): {
             bindProvidedIcon(provider, image, spinner, item, size, compact)
@@ -141,7 +188,7 @@ fn bindThumbnail(image sit.Image, spinner Option<sit.Spinner>, item FileItem, si
             return
         }
         const frame = decorateThumbnail(picture, kept.ContentType, kept.Location, compact, size)
-        rememberFrame(frameKey(kept, size, compact), frame)
+        rememberFrame(frameKey(kept, size, compact), kept.ContentType, frame)
         job.image.SetFromPaintable(frame)
     })
     pictures.Edit(fn(&s pictureState) void capture(name, request) {
@@ -204,7 +251,12 @@ fn watchPictureTheme() void {
 
 fn redrawPictures() void {
     var jobs = col.NewVec<pictureJob>()
-    pictures.Edit(fn(&s pictureState) void capture(&jobs) {
+    var dropped = col.NewVec<sit.Paintable>()
+    pictures.Edit(fn(&s pictureState) void capture(&jobs, &dropped) {
+        s.frames.Each(fn(key String, frame sit.Paintable) void capture(&dropped) {
+            discard key
+            dropped.Push(frame)
+        })
         s.frames = col.NewMap<sit.Paintable>()
         s.order = texts.NewList()
         s.jobs.Each(fn(name String, job pictureJob) void capture(&jobs) {
@@ -212,6 +264,7 @@ fn redrawPictures() void {
             jobs.Push(job.Clone())
         })
     })
+    giveBackFrames(dropped)
     jobs.Each(fn(index i32, job pictureJob) void {
         discard index
         const item = itemOf(job.item) else { return }
