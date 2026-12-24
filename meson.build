@@ -139,13 +139,13 @@ if not get_option('legacy_vala') and foundation_card == ''
   card_bundle = custom_target('card-bundle',
     output: 'card-bundle',
     command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'card',
-              '--backend', 'llvm', '--kind', 'shared', '-o', '@OUTPUT@'],
+              '--backend', 'llvm', '--kind', 'shared', '--abi', 'fn', '-o', '@OUTPUT@'],
     build_always_stale: true
   )
   custom_target('card-module',
     input: card_bundle,
     output: 'libsingularity-files-card.so',
-    command: ['cp', '@INPUT@' / 'lib' / 'libsingularity_files_card.so', '@OUTPUT@'],
+    command: ['cp', '@INPUT@' / 'lib' / 'libfilescard.so', '@OUTPUT@'],
     build_by_default: true,
     install: true,
     install_dir: get_option('libdir') / 'singularity' / 'cards'
@@ -164,13 +164,13 @@ if not get_option('legacy_vala') and foundation_video_thumbnails == ''
   video_thumbnails_bundle = custom_target('video_thumbnails-bundle',
     output: 'video_thumbnails-bundle',
     command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'plugins' / 'video-thumbnails',
-              '--backend', 'llvm', '--kind', 'shared', '-o', '@OUTPUT@'],
+              '--backend', 'llvm', '--kind', 'shared', '--abi', 'fn', '-o', '@OUTPUT@'],
     build_always_stale: true
   )
   custom_target('video_thumbnails-module',
     input: video_thumbnails_bundle,
     output: 'libvideo-thumbnails.so',
-    command: ['cp', '@INPUT@' / 'lib' / 'libvideo_thumbnails.so', '@OUTPUT@'],
+    command: ['cp', '@INPUT@' / 'lib' / 'libvideothumbnails.so', '@OUTPUT@'],
     build_by_default: true,
     install: true,
     install_dir: get_option('libdir') / 'singularity' / 'plugins' / 'video-thumbnails'
