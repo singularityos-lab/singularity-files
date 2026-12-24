@@ -433,18 +433,20 @@ fn ioProblem(code i32, message String) gio.GioError {
     gio.GioError { Domain = .Io Code = code Message = text.Copy(message) }
 }
 
+fn folderNotMade(path String, errno i32) gio.GioError {
+    ioProblem(gio.IoErrorCodeFromErrno(errno), "Error creating directory " + path + ": " + gio.ErrorStringForErrno(errno))
+}
+
 /// Makes one folder.
 fn makeFolder(path String) Result<void, gio.GioError> {
     if gio.Mkdir(path, 511) == 0 return .Ok
-    const errno = gio.CurrentErrno()
-    .Err(ioProblem(gio.IoErrorCodeFromErrno(errno), gio.ErrorStringForErrno(errno)))
+    .Err(folderNotMade(path, gio.CurrentErrno()))
 }
 
 /// Makes a folder and those above it; one that exists is fine.
 fn makeFolders(path String) Result<void, gio.GioError> {
     if gio.MkdirWithParents(path, 511) == 0 return .Ok
-    const errno = gio.CurrentErrno()
-    .Err(ioProblem(gio.IoErrorCodeFromErrno(errno), gio.ErrorStringForErrno(errno)))
+    .Err(folderNotMade(path, gio.CurrentErrno()))
 }
 
 /// Creates a folder from a template.
@@ -473,7 +475,7 @@ fn createFromTemplate(template FolderTemplate, target String, now gio.DateTime) 
 /// Copies what a folder holds; without files only the folders are made.
 fn copyFolderContent(source String, target String, withFiles bool) Result<void, gio.GioError> {
     const names = folderNames(source) else {
-        return .Err(ioProblem(gio.IoErrorNotFound(), gio.ErrorStringForErrno(gio.CurrentErrno())))
+        return .Err(ioProblem(gio.IoErrorNotFound(), "Error opening directory '" + source + "': " + folderProblem(source)))
     }
     var index = 0
     while index < names.Len() {

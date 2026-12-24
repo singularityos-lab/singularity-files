@@ -17,6 +17,10 @@ dependency sinty.i18n 0.1.6 path ../../libsinty-own/repo/i18n
 dependency sinty.json 0.1.4 path ../../libsinty-own/repo/json
 dependency sinty.system 0.1.15 path ../../libsinty-own/repo/system
 dependency sinty.services 0.1.23 path ../../libsinty-own/repo/services
+dependency sinty.appcore 0.1.0 path ../../libsinty-own/repo/appcore
+dependency sinty.platform 0.1.0 path ../../libsinty-own/repo/platform
+dependency sinty.values 0.1.0 path ../../libsinty-own/repo/values
+dependency sinty.cells 0.1.0 path ../../libsinty-own/repo/cells
 dependency sinty.media 0.1.0 path ../../libsinty-own/repo/media
 dependency linux ^0.2.7 registry foundation
 dependency gvariant ^0.1.0 registry foundation

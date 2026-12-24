@@ -1,12 +1,15 @@
 package main
 
 import sinty
+import sinty.appcore
+import sinty.cells
 import sinty.collections as col
 import sinty.json as json
+import sinty.platform
 import sinty.services as services
 import sinty.system as system
+import sinty.values
 import sit.gio as gio
-import std.concurrent
 import std.format
 import std.json as parsed
 import std.text
@@ -18,26 +21,24 @@ fn pairSchema() String {
     "{\"type\":\"object\",\"properties\":{\"from\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"}},\"required\":[\"from\",\"to\"]}"
 }
 
-/// What an intent answers: a JSON result, or the reason it cannot.
+/// What an intent answers: a JSON result, or the fault that stops it.
 struct intentOutcome {
-    failure sinty.IntentFailure
-    problem String
+    problem values.Fault
     result String
 }
 
-fn intentDone(result String) intentOutcome { intentOutcome { failure = .Failed problem = "" result = text.Copy(result) } }
+fn intentDone(result String) intentOutcome { intentOutcome { problem = values.NoFault() result = text.Copy(result) } }
 
-fn intentRefused(failure sinty.IntentFailure, problem String) intentOutcome {
-    intentOutcome { failure = failure problem = text.Copy(problem) result = "" }
-}
+fn intentStopped(problem values.Fault) intentOutcome { intentOutcome { problem = problem.Clone() result = "" } }
 
-fn wrongArgument(problem String) intentOutcome { intentRefused(.InvalidArgument, problem) }
+/// Stops an intent with an error of GIO, by its name.
+fn intentRefused(name String, problem String) intentOutcome { intentStopped(values.NewFault("GLib.IOError." + name, problem)) }
 
-fn intentFailed(problem gio.GioError) intentOutcome { intentRefused(.Failed, problem.Message) }
+fn wrongArgument(problem String) intentOutcome { intentRefused("INVALID_ARGUMENT", problem) }
 
 fn answerIntent(call sinty.AgentCall, outcome intentOutcome) void {
-    if outcome.problem != "" {
-        sinty.FailIntent(call, outcome.failure, outcome.problem)
+    if !outcome.problem.IsNull() {
+        appcore.FailIntentWithFault(call, outcome.problem)
         return
     }
     sinty.ReplyIntent(call, outcome.result)
@@ -170,7 +171,7 @@ fn answerSearch(host sinty.AppHost, call sinty.AgentCall) void {
         return
     }
     if !gio.FileTest(root, gio.FileTestIsDir()) {
-        answerIntent(call, intentRefused(.NotFound, root + " is not a folder"))
+        answerIntent(call, intentRefused("NOT_DIRECTORY", root + " is not a folder"))
         return
     }
     var after i64 = 0
@@ -230,27 +231,26 @@ fn answerList(call sinty.AgentCall) void {
         answerIntent(call, notAbsolute("path"))
         return
     }
-    const names = folderNames(folder) else {
-        answerIntent(call, intentRefused(.Failed, folderProblem(folder)))
+    const listing = platform.EnumerateChildren(platform.FileForPath(folder), true) else fault {
+        answerIntent(call, intentStopped(fault))
         return
     }
     var writer = json.NewWriter(false)
     writer.BeginArray()
-    var index = 0
-    while index < names.Len() && index < 2000 {
-        const name = names.At(index)
-        index += 1
-        const path = gio.BuildFilename(folder, name)
-        const info = readDetails(path) else { continue }
+    var count = 0
+    while count < 2000 {
+        const info = listing.NextFile()
+        if info.IsNull() { break }
+        count += 1
         writer.BeginObject()
         writer.SetMemberName("name")
-        writer.AddStringValue(name)
+        writer.AddStringValue(info.GetName())
         writer.SetMemberName("folder")
-        writer.AddBooleanValue(info.IsDir)
+        writer.AddBooleanValue(info.GetFileType().Same(.Directory))
         writer.SetMemberName("size")
-        writer.AddIntValue(info.Size)
+        writer.AddIntValue(info.GetSize())
         writer.SetMemberName("type")
-        writer.AddStringValue(info.ContentType)
+        writer.AddStringValue(cells.OrEmpty(info.GetContentType()))
         writer.EndObject()
     }
     writer.EndArray()
@@ -283,46 +283,27 @@ fn withPair(call sinty.AgentCall, run fn(String, String) intentOutcome) void {
     answerIntent(call, run(from, to))
 }
 
-fn folderIntent(path String) intentOutcome {
-    if entryExists(path) { return intentRefused(.Failed, path + " already exists") }
-    if gio.MkdirWithParents(path, 511) != 0 { return intentRefused(.Failed, gio.ErrorStringForErrno(gio.CurrentErrno())) }
-    pathResult(path)
+/// Ends an intent that works on one file: its path, or what went wrong.
+fn endsWithPath(done Result<bool, values.Fault>, path String) intentOutcome {
+    match done {
+        Ok(_): pathResult(path)
+        Err(fault): intentStopped(fault)
+    }
 }
 
-fn moveFile(from String, to String) Result<void, gio.GioError> {
-    const source = concurrent.NewCancellationSource()
-    gio.FileMove(from, to, gio.FileCopyFlagsNone(), source.Token(), fn(done i64, total i64) void {
-        discard done
-        discard total
-    })
-}
+fn folderIntent(path String) intentOutcome { endsWithPath(platform.MakeDirectoryWithParents(platform.FileForPath(path)), path) }
 
 fn moveIntent(from String, to String) intentOutcome {
-    match moveFile(from, to) {
-        Ok: pathResult(to)
-        Err(problem): intentFailed(problem)
-    }
+    endsWithPath(platform.MoveFile(platform.FileForPath(from), platform.FileForPath(to), 0), to)
 }
 
 fn copyIntent(from String, to String) intentOutcome {
-    match gio.FileCopy(from, to, gio.FileCopyFlagsNone()) {
-        Ok: pathResult(to)
-        Err(problem): intentFailed(problem)
-    }
+    endsWithPath(platform.CopyFile(platform.FileForPath(from), platform.FileForPath(to), 0), to)
 }
 
-fn trashIntent(path String) intentOutcome {
-    match gio.FileTrash(path) {
-        Ok: pathResult(path)
-        Err(problem): intentFailed(problem)
-    }
-}
+fn trashIntent(path String) intentOutcome { endsWithPath(platform.TrashFile(platform.FileForPath(path)), path) }
 
-fn deleteIntent(path String) intentOutcome {
-    const failed = if isRealDir(path) { gio.Rmdir(path) != 0 } else { gio.Unlink(path) != 0 }
-    if failed { return intentRefused(.Failed, gio.ErrorStringForErrno(gio.CurrentErrno())) }
-    pathResult(path)
-}
+fn deleteIntent(path String) intentOutcome { endsWithPath(platform.FileForPath(path).Delete(), path) }
 
 /// How the names of a batch change.
 struct renameRule {
@@ -361,20 +342,20 @@ fn renamedStem(rule renameRule, name String) u64 {
 }
 
 /// The name a file gets, or the reason it cannot.
-fn newName(rule renameRule, name String, number i32) Result<String, String> {
+fn newName(rule renameRule, name String, number i32) Result<String, values.Fault> {
     const cut = renamedStem(rule, name)
     var stem = texts.Slice(name, 0, cut)
     const extension = texts.Slice(name, cut, text.ByteLen(name))
     if rule.pattern {
         match gio.RegexReplace(rule.find, stem, rule.instead) {
             Ok(changed): { stem = text.Copy(changed) }
-            Err(problem): { return .Err(text.Copy(problem.Message)) }
+            Err(problem): { return .Err(expressionFault(problem)) }
         }
     } else {
         if rule.find != "" { stem = texts.Replace(stem, rule.find, rule.instead) }
     }
     if rule.hasCase {
-        if rule.changeCase != "lower" && rule.changeCase != "upper" { return .Err("case is lower or upper") }
+        if rule.changeCase != "lower" && rule.changeCase != "upper" { return .Err(values.NewFault("GLib.IOError.INVALID_ARGUMENT", "case is lower or upper")) }
         stem = if rule.changeCase == "lower" { gio.Utf8Strdown(stem) } else { gio.Utf8Strup(stem) }
     }
     var numbered = ""
@@ -386,6 +367,8 @@ fn newName(rule renameRule, name String, number i32) Result<String, String> {
     const tail = if rule.atStart { "" } else { numbered }
     .Ok(rule.prefix + head + stem + tail + rule.suffix + extension)
 }
+
+fn expressionFault(problem gio.GioError) values.Fault { values.NewFault("GLib.RegexError", problem.Message) }
 
 fn numberWidth(digits i32) u64 {
     const width = u64.From(digits) else { return 2 }
@@ -409,13 +392,13 @@ fn batchFiles(call sinty.AgentCall, &arguments parsed.Object) Result<texts.List,
     const folder = sinty.AgentText(&arguments, "folder")
     if !absolute(folder) { return .Err(notAbsolute("folder")) }
     const pattern = sinty.AgentText(&arguments, "pattern")
-    const names = folderNames(folder) else { return .Err(intentRefused(.Failed, folderProblem(folder))) }
+    const listing = platform.EnumerateChildren(platform.FileForPath(folder), true) else fault { return .Err(intentStopped(fault)) }
     var chosen = col.NewVec<String>()
-    var index = 0
-    while index < names.Len() {
-        const name = names.At(index)
-        index += 1
-        if text.StartsWith(name, ".") || gio.FileTest(gio.BuildFilename(folder, name), gio.FileTestIsDir()) { continue }
+    while true {
+        const info = listing.NextFile()
+        if info.IsNull() { break }
+        const name = info.GetName()
+        if text.StartsWith(name, ".") || info.GetFileType().Same(.Directory) { continue }
         if pattern == "" || gio.PatternMatchSimple(pattern, name) { chosen.Push(text.Copy(name)) }
     }
     chosen.Sort(fn(a String, b String) i32 { gio.Utf8CollateFilename(a, b) })
@@ -435,20 +418,20 @@ fn renamePlan(files texts.List, rule renameRule, first i32) Result<texts.List, i
     var index = 0
     while index < files.Len() {
         const path = files.At(index)
-        if !entryExists(path) { return .Err(intentRefused(.NotFound, "no file " + path)) }
+        if !entryExists(path) { return .Err(intentRefused("NOT_FOUND", "no file " + path)) }
         const old = gio.PathBasename(path)
         var name = ""
         match newName(rule, old, first + index) {
             Ok(found): { name = text.Copy(found) }
-            Err(problem): { return .Err(wrongArgument(problem)) }
+            Err(problem): { return .Err(intentStopped(problem)) }
         }
         if name == "" || text.Contains(name, "/") || name == "." || name == ".." {
             return .Err(wrongArgument(old + " would get the name \"" + name + "\""))
         }
         const to = siblingOf(path, name)
-        if plan.Contains(to) { return .Err(intentRefused(.Failed, "two files would both be named " + name)) }
+        if plan.Contains(to) { return .Err(intentRefused("EXISTS", "two files would both be named " + name)) }
         if to != path && entryExists(to) && !files.Contains(to) {
-            return .Err(intentRefused(.Failed, to + " already exists, nothing was renamed"))
+            return .Err(intentRefused("EXISTS", to + " already exists, nothing was renamed"))
         }
         plan.Append($to)
         index += 1
@@ -457,7 +440,7 @@ fn renamePlan(files texts.List, rule renameRule, first i32) Result<texts.List, i
 }
 
 /// Renames in two steps, so that names can be swapped inside the batch.
-fn renameAll(files texts.List, plan texts.List) Result<void, gio.GioError> {
+fn renameAll(files texts.List, plan texts.List) Result<bool, values.Fault> {
     var staged = texts.NewList()
     var index = 0
     while index < files.Len() {
@@ -466,7 +449,7 @@ fn renameAll(files texts.List, plan texts.List) Result<void, gio.GioError> {
             staged.Append(text.Copy(path))
         } else {
             const step = siblingOf(path, ".rename-" + texts.Slice(gio.UuidStringRandom(), 0, 8) + "-" + format.I32(index))
-            moveFile(path, step) else problem { return .Err(problem) }
+            moveOver(path, step) else fault { return .Err(fault) }
             staged.Append($step)
         }
         index += 1
@@ -474,26 +457,39 @@ fn renameAll(files texts.List, plan texts.List) Result<void, gio.GioError> {
     index = 0
     while index < files.Len() {
         if !text.Equal(staged.At(index), plan.At(index)) {
-            moveFile(staged.At(index), plan.At(index)) else problem { return .Err(problem) }
+            moveOver(staged.At(index), plan.At(index)) else fault { return .Err(fault) }
         }
         index += 1
     }
-    .Ok
+    .Ok(true)
+}
+
+fn moveOver(from String, to String) Result<void, values.Fault> {
+    match platform.MoveFile(platform.FileForPath(from), platform.FileForPath(to), 0) {
+        Ok(_): .Ok
+        Err(fault): .Err(fault)
+    }
 }
 
 fn renameBatch(call sinty.AgentCall) intentOutcome {
     var arguments = sinty.AgentArguments(call)
     const files = batchFiles(call, &arguments) else problem { return problem }
-    if files.Len() == 0 { return intentRefused(.NotFound, "no file to rename") }
+    if files.Len() == 0 { return intentRefused("NOT_FOUND", "no file to rename") }
     if files.Len() > 5000 { return wrongArgument("at most 5000 files at once") }
     const rule = renameRuleOf(call, &arguments)
+    if rule.pattern {
+        match gio.RegexReplace(rule.find, "", "") {
+            Ok(_): {}
+            Err(problem): { return intentStopped(expressionFault(problem)) }
+        }
+    }
     const first = whole(sinty.AgentNumber(&arguments, "number_from", 0, -1000000000, 1000000000))
     const dry = sinty.AgentBool(&arguments, "dry_run")
     const plan = renamePlan(files, rule, first) else problem { return problem }
     if !dry {
         match renameAll(files, plan) {
-            Ok: {}
-            Err(problem): { return intentFailed(problem) }
+            Ok(_): {}
+            Err(fault): { return intentStopped(fault) }
         }
     }
     var list = json.NewWriter(false)
@@ -556,12 +552,12 @@ fn compressRefusal(sources texts.List, to String, level String) Option<intentOut
     while index < sources.Len() {
         const path = sources.At(index)
         if !absolute(path) { return .Some(wrongArgument("paths must be absolute")) }
-        if !entryExists(path) { return .Some(intentRefused(.NotFound, "no file " + path)) }
+        if !entryExists(path) { return .Some(intentRefused("NOT_FOUND", "no file " + path)) }
         index += 1
     }
     if sources.Len() == 0 { return .Some(wrongArgument("paths is empty")) }
     if !absolute(to) { return .Some(notAbsolute("to")) }
-    if entryExists(to) { return .Some(intentRefused(.Failed, to + " already exists, it is never overwritten")) }
+    if entryExists(to) { return .Some(intentRefused("EXISTS", to + " already exists, it is never overwritten")) }
     if !archiveKindFromName(gio.PathBasename(to)).CanWrite() {
         return .Some(wrongArgument("give to a .zip, .7z, .tar, .tar.gz, .tar.bz2, .tar.xz or .tar.zst name"))
     }
@@ -569,6 +565,15 @@ fn compressRefusal(sources texts.List, to String, level String) Option<intentOut
         return .Some(wrongArgument("level is store, fast, normal or best"))
     }
     .None
+}
+
+fn archiveFault(problem ArchiveError) values.Fault {
+    match problem {
+        Cancelled(message): values.NewFault("GLib.IOError.CANCELLED", message)
+        Failed(message): values.NewFault("ArchiveError.FAILED", message)
+        Password(message): values.NewFault("ArchiveError.PASSWORD", message)
+        Unsupported(message): values.NewFault("ArchiveError.UNSUPPORTED", message)
+    }
 }
 
 fn compressNow(paths texts.List, to String, level String) intentOutcome {
@@ -580,13 +585,13 @@ fn compressNow(paths texts.List, to String, level String) intentOutcome {
     if level == "best" { creator.Level = .Best }
     match creator.Run() {
         Ok: {}
-        Err(problem): { return intentRefused(.Failed, archiveErrorText(problem)) }
+        Err(problem): { return intentStopped(archiveFault(problem)) }
     }
     var verified = false
     if entryExists(to) {
         match listArchive(to, .None, .None) {
             Ok(listing): { verified = listing.Entries.Len() > 0 }
-            Err(problem): { return intentRefused(.Failed, archiveErrorText(problem)) }
+            Err(problem): { return intentStopped(archiveFault(problem)) }
         }
     }
     var writer = json.NewWriter(false)
@@ -643,7 +648,9 @@ struct folderCount implements col.Cloner<folderCount> {
 }
 
 fn proposeTidy(root String, byYear bool) intentOutcome {
-    const names = folderNames(root) else { return intentRefused(.Failed, folderProblem(root)) }
+    const opened = platform.EnumerateChildren(platform.FileForPath(root), false) else fault { return intentStopped(fault) }
+    discard opened
+    const names = folderNames(root) else { return intentRefused("FAILED", folderProblem(root)) }
     const hiddenHere = hiddenNames(root)
     var moves = json.NewWriter(false)
     moves.BeginArray()
@@ -730,7 +737,7 @@ fn answerShare(host sinty.AppHost, call sinty.AgentCall) void {
             return
         }
         if !gio.FileTest(path, gio.FileTestIsRegular()) {
-            answerIntent(call, intentRefused(.NotFound, path + " is not a file"))
+            answerIntent(call, intentRefused("NOT_FOUND", path + " is not a file"))
             return
         }
     }
@@ -784,7 +791,7 @@ fn sendNearby(host sinty.AppHost, call sinty.AgentCall, files texts.List, device
         } else {
             "no paired Nearby device is reachable"
         }
-        answerIntent(call, intentRefused(.NotFound, problem))
+        answerIntent(call, intentRefused("NOT_FOUND", problem))
         host.Release()
         return
     }
@@ -793,7 +800,7 @@ fn sendNearby(host sinty.AppHost, call sinty.AgentCall, files texts.List, device
     const count = i64.From(files.Len())
     services.NearbyClientDefault().ShareFiles(chosen.Id, urisOf(files), fn(transfer String, problem String) void capture(host, $kept, $name, count) {
         if problem != "" {
-            answerIntent(kept, intentRefused(.Failed, problem))
+            answerIntent(kept, intentStopped(values.NewFault("GLib.DBusError.FAILED", problem)))
             host.Release()
             return
         }

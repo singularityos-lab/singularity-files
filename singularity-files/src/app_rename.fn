@@ -161,9 +161,11 @@ fn renameTo(location String, name String) Result<void, String> {
     if isAddress(location) return .Err(tr("Operation not supported"))
     if text.Contains(name, "/") return .Err(tr("File names cannot contain “/”"))
     const target = gio.BuildFilename(gio.PathDirname(location), name)
-    if entryExists(target) return .Err(tr("File exists"))
+    if entryExists(target) return .Err(tr("Can’t rename file, filename already exists"))
     if gio.Rename(location, target) == 0 return .Ok
-    .Err(gio.ErrorStringForErrno(gio.CurrentErrno()))
+    const errno = gio.CurrentErrno()
+    if errno == 22 return .Err(tr("Invalid filename"))
+    .Err("Error renaming file " + location + ": " + gio.ErrorStringForErrno(errno))
 }
 
 /// The name dialog of a file: its entry, the line under it and the button.
