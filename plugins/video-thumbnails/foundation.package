@@ -7,9 +7,9 @@ native_library c
 native_name video_thumbnails
 target linux
 source src
-dependency sit 1.0.0 path ../../../libsinty-own/sit/foundation/sit
-dependency sit.gio 1.0.0 path ../../../libsinty-own/sit/foundation/gio
-dependency sinty 0.1.62 path ../../../libsinty-own/repo/sinty
+dependency sit ^1.0.0 registry foundation
+dependency sit.gio ^1.0.0 registry foundation
+dependency sinty ^0.2.0 registry foundation
 dependency sinty.collections ^0.1.1 registry foundation
 dependency texts ^0.1.15 registry foundation
-dependency sinty.media 0.1.0 path ../../../libsinty-own/repo/media
+dependency sinty.media ^0.2.0 registry foundation
