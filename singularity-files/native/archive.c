@@ -117,7 +117,7 @@ void files_reader_passphrase(void *handle, const char *value) {
 
 void files_reader_ask(void *handle, void *ask, void *data) {
     files_reader *r = handle;
-    r->ask = (ask_fn)ask;
+    memcpy(&r->ask, &ask, sizeof(ask));
     r->ask_data = data;
     archive_read_set_passphrase_callback(r->archive, r, passphrase);
 }
