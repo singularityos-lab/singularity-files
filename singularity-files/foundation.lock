@@ -1,7 +1,7 @@
 format foundation.lock/v1
 root singularity-files 0.2.0
 target linux
-foreign c files-archive 0.2.0 path native abi c/v1 sha256:cefca18d0096ea84bbcb0726cf982d3b6fc674913b2f9b2fd06c6bdda0461b43
+foreign c files-archive 0.2.0 path native abi c/v1 sha256:1070646a3b5be38f5afbacd24a8417255f80bb95630bc88c65b766abab10459d
 package dbus 0.1.9 sha256:ab9190361ba02d85cb9f6132c4ba5dc8e65f4e13666bcb559106448ae807e119 registry foundation
 package dirwatch 0.1.1 sha256:328f2788933a3fd132e2ba1f668ab70f4ef3bf394652afbbde0ec46b57148b87 registry foundation
 package download 0.1.5 sha256:cbe158093005ad2f8c86e1e79f60b0252a39a3e54785763603fe708bb00589f0 registry foundation

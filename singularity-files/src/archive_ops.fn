@@ -11,7 +11,7 @@ import texts
 extern c fn readerNew(raw i32) *void as files_reader_new
 extern c fn readerFree(reader *void) void as files_reader_free
 extern c fn readerPassphrase(reader *void, value *const u8) void as files_reader_passphrase
-extern c fn readerAsk(reader *void, ask *void, data *void) void as files_reader_ask
+extern c fn readerAsk(reader *void, ask *void, data *void, release *void) void as files_reader_ask
 extern c fn readerAnswer(reader *void, value *const u8) void as files_reader_answer
 extern c fn readerVolume(reader *void, path *const u8) i32 as files_reader_volume
 extern c fn readerOpen(reader *void) i32 as files_reader_open
@@ -293,8 +293,11 @@ var passwordAsked passwordQuestion = passwordQuestion { provider = .None known =
 fn installQuestion(handle *void) void {
     const callback = cCallback<extern c fn(*void, *void) void>(fn(reader *void) void { answerQuestion(reader) }, userData = 2)
     const native = $callback.IntoNative()
-    // SAFETY: the callback captures nothing and lives until the process ends.
-    unsafe { readerAsk(handle, pointerFromAddress<*void>(pointerAddress(native.Function)), native.Data) }
+    // SAFETY: the reader keeps the callback and releases it once, when it is freed.
+    unsafe {
+        readerAsk(handle, pointerFromAddress<*void>(pointerAddress(native.Function)), native.Data,
+            pointerFromAddress<*void>(pointerAddress(native.Destroy)))
+    }
 }
 
 fn answerQuestion(reader *void) void {

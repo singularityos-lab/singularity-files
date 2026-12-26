@@ -12,6 +12,7 @@
 #define CHUNK 65536
 
 typedef void (*ask_fn)(void *reader, void *data);
+typedef void (*release_fn)(void *data);
 
 typedef struct {
     struct archive *archive;
@@ -24,6 +25,7 @@ typedef struct {
     int64_t offset;
     ask_fn ask;
     void *ask_data;
+    release_fn ask_release;
     char *answer;
     uint8_t block[CHUNK];
     uint8_t chunk[CHUNK];
@@ -108,6 +110,7 @@ void files_reader_free(void *handle) {
     free(r->fds);
     free(r->starts);
     free(r->answer);
+    if (r->ask_release != NULL) r->ask_release(r->ask_data);
     free(r);
 }
 
@@ -115,10 +118,11 @@ void files_reader_passphrase(void *handle, const char *value) {
     archive_read_add_passphrase(((files_reader *)handle)->archive, value);
 }
 
-void files_reader_ask(void *handle, void *ask, void *data) {
+void files_reader_ask(void *handle, void *ask, void *data, void *release) {
     files_reader *r = handle;
     memcpy(&r->ask, &ask, sizeof(ask));
     r->ask_data = data;
+    memcpy(&r->ask_release, &release, sizeof(release));
     archive_read_set_passphrase_callback(r->archive, r, passphrase);
 }
 
