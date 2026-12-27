@@ -49,7 +49,7 @@ fn updateMenuActions() void {
     menu.forward.SetEnabled(canGoForward())
     menu.up.SetEnabled(folder != "" && locationParent(folder) != "")
     const ui = shownUi() else { return }
-    ui.ShareButton.SetVisible(usable)
+    ui.ShareButton.SetVisible(usable && !pickerActive())
 }
 
 fn openNewWindow() void {
@@ -394,6 +394,13 @@ fn pickedUris(ui FilesUi) String {
     }
     const picked = pickedColumnItem() else { return "" }
     if picked.IsFolder == directory { picked.Uri() } else { "" }
+}
+
+/// Closes a file chooser without an answer.
+fn cancelPicker() void {
+    const ui = shownUi() else { return }
+    ui.Window.Window.Close()
+    if isPortal() { ui.Host.Quit() }
 }
 
 fn submitPicker() void {

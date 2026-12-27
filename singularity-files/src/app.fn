@@ -244,9 +244,27 @@ fn applicationId(args [String]) String {
     "dev.sinty.files"
 }
 
+/// Everything the program takes, the options of a file chooser included.
+fn filesOptions() sinty.AppOptions {
+    var options = sinty.NewAppOptions("singularity-files")
+    options.Add("picker", "", tr("Choose files instead of managing them"), "")
+    options.Add("save", "", tr("Choose where to save a file"), "")
+    options.Add("directory", "", tr("Choose a folder"), "")
+    options.Add("multiple", "", tr("Choose more than one file"), "")
+    options.Add("title", "", tr("Title of the file chooser"), tr("TEXT"))
+    options.Add("accept-label", "", tr("Label of the button that confirms"), tr("TEXT"))
+    options.Add("current-name", "", tr("Name proposed for the file"), tr("NAME"))
+    options.Add("current-folder", "", tr("Folder to start from"), tr("FOLDER"))
+    options.Add("parent", "", tr("Window the file chooser belongs to"), tr("HANDLE"))
+    options.Add("caller", "", tr("App that asked for the file"), tr("ID"))
+    options.AddHidden("portal-mode")
+    options.AddHidden("collab-service")
+    options
+}
+
 fn main(args [String]) i32 {
     i18n.SetLocale("singularity-files", i18n.ProgramLocaleDirectory())
-    match sinty.NewAppOptions("singularity-files").Settle(args) {
+    match filesOptions().Settle(args) {
         Some(status): { return status }
         None: {}
     }

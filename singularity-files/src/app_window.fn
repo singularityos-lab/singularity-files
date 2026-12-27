@@ -198,7 +198,7 @@ fn toggleSearch(parts pathParts) void {
     discard parts.search.GrabFocus()
 }
 
-fn buildBar(host sinty.AppHost, window sinty.AppWindow) barParts {
+fn buildBar(window sinty.AppWindow) barParts {
     const picker = pickerActive()
     const sidebar = window.AddBubbleIcon("sidebar-show-symbolic", tr("Toggle Sidebar (F9)"), fn() void {})
     sidebar.SetVisible(!picker)
@@ -208,7 +208,7 @@ fn buildBar(host sinty.AppHost, window sinty.AppWindow) barParts {
     const forward = window.AddBubbleIcon("go-next-symbolic", tr("Forward"), fn() void { goForward() })
     forward.SetVisible(false)
     if picker {
-        const cancel = window.AddBubbleText(tr("Cancel"), host.Emitter(), cancelCode())
+        const cancel = window.AddBubbleAction(tr("Cancel"), fn() void { cancelPicker() })
         sinty.FocusSetCancel(cancel, true)
     }
     const parts = buildPathParts()
@@ -220,7 +220,7 @@ fn buildBar(host sinty.AppHost, window sinty.AppWindow) barParts {
     window.AddBubbleWidget(bubble)
     const find = sit.NewButtonFromIconName("system-search-symbolic")
     if picker {
-        const accept = window.AddBubbleSuggested(acceptButtonLabel(), host.Emitter(), acceptCode())
+        const accept = window.AddBubbleSuggestedAction(acceptButtonLabel(), fn() void { submitPicker() })
         accept.SetUseUnderline(pickerAcceptLabel().IsSome())
     } else {
         find.AddCssClass("flat")
@@ -233,11 +233,6 @@ fn buildBar(host sinty.AppHost, window sinty.AppWindow) barParts {
     }
     barParts { back = back forward = forward path = parts find = find }
 }
-
-/// Codes the bubbles of a file chooser post.
-fn cancelCode() u64 { 9001 }
-
-fn acceptCode() u64 { 9002 }
 
 fn viewIcon(mode String) String {
     if mode == "grid" { return "view-grid-symbolic" }
@@ -435,7 +430,7 @@ fn showWindow(host sinty.AppHost) sinty.AppWindow {
         false
     })
     window.AddCommand("close", fn() void capture(window) { window.Window.Close() })
-    const bar = buildBar(host, window)
+    const bar = buildBar(window)
     const content = sit.NewScrolledWindow()
     const files = setupFileView(content)
     const parts = buildContent(content)

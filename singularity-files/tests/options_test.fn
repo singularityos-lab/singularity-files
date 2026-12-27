@@ -1,0 +1,37 @@
+package main
+
+import texts
+
+fn asked(words [String]) texts.List {
+    var arguments = texts.NewList()
+    for word in words { arguments.Append("" + word) }
+    arguments
+}
+
+test "the command of the file chooser portal is accepted" {
+    match filesOptions().Parse(asked([
+        "singularity-files", "--portal-mode", "--title=Open File", "--multiple", "--save", "--directory", "--current-name=a.txt",
+        "--current-folder=/tmp", "--accept-label=Open", "--parent=wayland:x", "--caller=dev.sinty.edit"
+    ])) {
+        Ok(parsed): {
+            expect(parsed.Has("portal-mode"))
+            expect(parsed.Has("caller"))
+            expect(parsed.Rest.Len() == 0)
+        }
+        Err(problem): { panic(problem) }
+    }
+}
+
+test "the service of shared folders is accepted" {
+    match filesOptions().Parse(asked(["singularity-files", "--collab-service"])) {
+        Ok(parsed): { expect(parsed.Has("collab-service")) }
+        Err(problem): { panic(problem) }
+    }
+}
+
+test "an option nobody knows is refused" {
+    match filesOptions().Parse(asked(["singularity-files", "--nothing"])) {
+        Ok(_): { expect(false) }
+        Err(problem): { expect(problem != "") }
+    }
+}
