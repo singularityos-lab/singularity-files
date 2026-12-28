@@ -379,12 +379,10 @@ fn setupFileView(container sit.ScrolledWindow) fileViews {
     const stack = sit.NewStack()
     stack.SetTransitionType(.Crossfade)
     const list = sinty.NewDataListView()
-    list.SetSelectionModel(selection)
     setupList(list)
     discard stack.AddTitled(list.Root, "list", "List")
     const grid = sinty.NewDataGridView()
     setupGrid(grid)
-    grid.SetSelectionModel(selection)
     addViewKeys(list.Columns())
     addViewKeys(grid.Grid())
     discard stack.AddTitled(grid.Root, "grid", "Grid")
@@ -410,6 +408,7 @@ fn setupFileView(container sit.ScrolledWindow) fileViews {
     container.SetChild(stack)
     const mode = viewMode()
     stack.SetVisibleChildName(mode)
+    sinty.ShowInVisibleView(stack, list, grid, selection)
     if mode == "column" {
         discard sit.AddIdle(200, fn() bool {
             if currentFolder() != "" { updateViewMode() }

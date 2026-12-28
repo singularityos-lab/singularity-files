@@ -178,9 +178,11 @@ fn buildCloudView(host sinty.AppHost, window sinty.AppWindow, views sit.Stack, p
     overlay.SetChild(stack)
     overlay.AddOverlay(count)
     root.Append(overlay)
-    discard stack.AddNamed(cloudList(selection).Root, "list")
-    const grid = cloudGrid(selection)
+    const list = cloudList()
+    discard stack.AddNamed(list.Root, "list")
+    const grid = cloudGrid()
     discard stack.AddNamed(grid.Root, "grid")
+    sinty.ShowInVisibleView(stack, list, grid, selection)
     const loading = sit.NewSpinner()
     loading.SetSizeRequest(32, 32)
     loading.SetHalign(.Center)
@@ -230,9 +232,9 @@ fn buildCloudView(host sinty.AppHost, window sinty.AppWindow, views sit.Stack, p
     discard views.AddNamed(root, "cloud")
     discard views.OnVisibleChildName(fn() void capture(views) {
         discard sit.AddIdle(200, fn() bool capture(views) {
-            if cloudActive() && views.GetVisibleChildName() != "cloud" { leaveCloud() }
-            false
-        })
+                if cloudActive() && views.GetVisibleChildName() != "cloud" { leaveCloud() }
+                false
+            })
     })
     watchCloudSettings()
 }
@@ -248,10 +250,10 @@ fn watchCloudSettings() void {
         discard key
         const mode = viewMode()
         const changed = cloud.Edit(fn(&s cloudState) bool capture(mode) {
-            const other = !text.Equal(s.mode, mode)
-            s.mode = text.Copy(mode)
-            other && s.active
-        })
+                const other = !text.Equal(s.mode, mode)
+                s.mode = text.Copy(mode)
+                other && s.active
+            })
         if !changed { return }
         const ui = cloudShown() else { return }
         ui.views.SetVisibleChildName("cloud")
@@ -701,9 +703,8 @@ fn cloudTextFactory(dim bool, $value fn(services.CloudEntry) String) sit.SignalL
     factory
 }
 
-fn cloudList(selection sit.MultiSelection) sinty.DataListView {
+fn cloudList() sinty.DataListView {
     const list = sinty.NewDataListView()
-    list.SetSelectionModel(selection)
     const table = list.Columns()
     table.AddCssClass("file-view")
     const name = listColumn(table, tr("Name"), cloudNameFactory(), 0)
@@ -751,13 +752,13 @@ fn cloudGridFactory() sit.SignalListItemFactory {
         const menu = sit.NewGestureClick()
         menu.SetButton(3)
         discard menu.OnPressed(fn(count i32, x f64, y f64) void capture(box, menu) {
-            discard count
-            const key = rowKey(box)
-            if !cloudEntryOf(key).IsSome() { return }
-            discard menu.SetState(.Claimed)
-            selectForCloudMenu(key)
-            showCloudItemMenu(box, key, x, y)
-        })
+                discard count
+                const key = rowKey(box)
+                if !cloudEntryOf(key).IsSome() { return }
+                discard menu.SetState(.Claimed)
+                selectForCloudMenu(key)
+                showCloudItemMenu(box, key, x, y)
+            })
         box.AddController(menu)
         row.SetChild(box)
     })
@@ -765,9 +766,8 @@ fn cloudGridFactory() sit.SignalListItemFactory {
     factory
 }
 
-fn cloudGrid(selection sit.MultiSelection) sinty.DataGridView {
+fn cloudGrid() sinty.DataGridView {
     const grid = sinty.NewDataGridView()
-    grid.SetSelectionModel(selection)
     grid.Grid().AddCssClass("file-grid")
     grid.SetMaxColumns(8)
     grid.SetMinColumns(2)
@@ -1022,19 +1022,19 @@ fn uploadCloudFiles(files texts.List) void {
     discard services.RunOnCloud<cloudBatch>(drive, fn(&used services.CloudDrive) cloudBatch capture($target, $token, $wanted) {
         uploadAll(&used, target, wanted, token)
     }, fn(used services.CloudDrive, $answer cloudBatch) void capture($shown, generation) {
-        discard used.IsMounted()
-        var index = 0
-        while index < answer.skipped.Len() {
-            showToast(cloudText(tr("Skipped %s, only files upload"), answer.skipped.At(index)))
-            index += 1
-        }
-        reportBatch(tr("Couldn't upload %s"), answer)
-        setCloudBusy(false)
-        if answer.done == 0 { return }
-        const pattern = trN("Uploaded %d file to %s", "Uploaded %d files to %s", answer.done)
-        showToast(gio.StrdupPrintf(pattern, [gio.PrintfD(i64.From(answer.done)), gio.PrintfS(shown)]))
-        if cloudGeneration() == generation { reloadCloud() }
-    })
+            discard used.IsMounted()
+            var index = 0
+            while index < answer.skipped.Len() {
+                showToast(cloudText(tr("Skipped %s, only files upload"), answer.skipped.At(index)))
+                index += 1
+            }
+            reportBatch(tr("Couldn't upload %s"), answer)
+            setCloudBusy(false)
+            if answer.done == 0 { return }
+            const pattern = trN("Uploaded %d file to %s", "Uploaded %d files to %s", answer.done)
+            showToast(gio.StrdupPrintf(pattern, [gio.PrintfD(i64.From(answer.done)), gio.PrintfS(shown)]))
+            if cloudGeneration() == generation { reloadCloud() }
+        })
 }
 
 fn saveCloudCopy(entry services.CloudEntry) void {
@@ -1241,11 +1241,11 @@ fn deleteCloudEntries(entries col.Vec<services.CloudEntry>) void {
         }
         answer
     }, fn(used services.CloudDrive, $answer cloudBatch) void capture(generation) {
-        discard used.IsMounted()
-        reportBatch(tr("Couldn't delete %s"), answer)
-        setCloudBusy(false)
-        if cloudGeneration() == generation { reloadCloud() }
-    })
+            discard used.IsMounted()
+            reportBatch(tr("Couldn't delete %s"), answer)
+            setCloudBusy(false)
+            if cloudGeneration() == generation { reloadCloud() }
+        })
 }
 
 fn listedFiles($chosen own collections.List<String>) texts.List {
