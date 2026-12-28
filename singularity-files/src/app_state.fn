@@ -54,6 +54,9 @@ struct PickerOptions {
     AcceptLabel Option<String>
     Parent String
     Caller String
+    /// The kinds of file the asking app takes, as fileFilterMatches reads them.
+    Filters texts.List
+    Filter i32
 }
 
 struct filesState {
@@ -84,7 +87,7 @@ var state filesState = filesState {
     ui = .None settings = .None
     picker = PickerOptions {
         Active = false Portal = false Save = false Directory = false Multiple = false Title = .None CurrentName = .None
-        AcceptLabel = .None Parent = "" Caller = ""
+        AcceptLabel = .None Parent = "" Caller = "" Filters = texts.NewList() Filter = 0
     }
     folder = "" search = "" history = texts.NewList() historyAt = -1 clipboard = texts.NewList() clipboardCut = false iconSize = 48
     emptyKey = "" generation = 0 monitor = .None refresh = 0 startFolder = "" startArchive = "" archiveViews = col.NewMap<String>()
@@ -159,6 +162,21 @@ fn pickerTitle() Option<String> { state.With(fn(s filesState) Option<String> { o
 fn pickerCurrentName() Option<String> { state.With(fn(s filesState) Option<String> { optionText(s.picker.CurrentName) }) }
 
 fn pickerAcceptLabel() Option<String> { state.With(fn(s filesState) Option<String> { optionText(s.picker.AcceptLabel) }) }
+
+/// The kinds of file a file chooser can show.
+fn pickerFilters() texts.List { state.With(fn(s filesState) texts.List { s.picker.Filters.Copy() }) }
+
+/// The kind of file a file chooser shows, or "" for every file.
+fn pickerFilter() String {
+    state.With(fn(s filesState) String {
+        if !s.picker.Active || s.picker.Filter < 0 || s.picker.Filter >= s.picker.Filters.Len() return ""
+        s.picker.Filters.At(s.picker.Filter)
+    })
+}
+
+fn pickerFilterIndex() i32 { state.With(fn(s filesState) i32 { s.picker.Filter }) }
+
+fn setPickerFilter(index i32) void { state.Edit(fn(&s filesState) void capture(index) { s.picker.Filter = index }) }
 
 fn portalParent() String { state.With(fn(s filesState) String { text.Copy(s.picker.Parent) }) }
 

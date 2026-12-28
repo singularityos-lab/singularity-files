@@ -1,0 +1,20 @@
+package main
+
+test "a file chooser keeps the kinds of file an app asks for" {
+    const packages = "Packages\tG*.[aA][pP][pP][iI][mM][aA][gG][eE]\tG*.[dD][eE][bB]"
+    expect(fileFilterMatches(packages, "Tool.AppImage", "application/vnd.appimage"))
+    expect(fileFilterMatches(packages, "tool.DEB", ""))
+    expect(!fileFilterMatches(packages, "notes.txt", "text/plain"))
+    const pictures = "Pictures\tMimage/*"
+    expect(fileFilterMatches(pictures, "a", "image/png"))
+    expect(!fileFilterMatches(pictures, "a.png", "text/plain"))
+    expect(fileFilterMatches("Text\tMtext/plain", "a.fn", "text/plain"))
+    expect(fileFilterMatches("", "a.txt", "text/plain"))
+    expect(fileFilterMatches("All Files\tG*", "a.txt", "text/plain"))
+}
+
+test "a pattern keeps what is not a letter in two cases" {
+    expect(plainPattern("*.[dD][eE][bB]") == "*.deb")
+    expect(plainPattern("*.[ab]") == "*.[ab]")
+    expect(plainPattern("A*") == "a*")
+}

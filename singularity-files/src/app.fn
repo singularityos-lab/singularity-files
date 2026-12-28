@@ -144,7 +144,11 @@ fn readValue(argument String, directory String) void {
     const label = afterPrefix(argument, "--accept-label=")
     const parent = afterPrefix(argument, "--parent=")
     const caller = afterPrefix(argument, "--caller=")
-    state.Edit(fn(&s filesState) void capture(title, name, label, parent, caller) {
+    const filter = afterPrefix(argument, "--filter=")
+    const chosen = afterPrefix(argument, "--current-filter=")
+    state.Edit(fn(&s filesState) void capture(title, name, label, parent, caller, filter, chosen) {
+        if filter.IsSome() { s.picker.Filters.Append(heldText(filter)) }
+        if chosen.IsSome() { s.picker.Filter = sinty.ParseInt(heldText(chosen)) }
         if title.IsSome() { s.picker.Title = optionText(title) }
         if name.IsSome() { s.picker.CurrentName = optionText(name) }
         if label.IsSome() { s.picker.AcceptLabel = optionText(label) }
@@ -257,6 +261,8 @@ fn filesOptions() sinty.AppOptions {
     options.Add("current-folder", "", tr("Folder to start from"), tr("FOLDER"))
     options.Add("parent", "", tr("Window the file chooser belongs to"), tr("HANDLE"))
     options.Add("caller", "", tr("App that asked for the file"), tr("ID"))
+    options.Add("filter", "", tr("Kind of file to show"), tr("RULES"))
+    options.Add("current-filter", "", tr("Which kind of file to show first"), tr("NUMBER"))
     options.AddHidden("portal-mode")
     options.AddHidden("collab-service")
     options

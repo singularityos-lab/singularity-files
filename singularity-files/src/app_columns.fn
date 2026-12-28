@@ -151,10 +151,10 @@ fn watchColumn(location String) Option<gio.FileMonitor> {
         const waiting = columns.With(fn(s columnState) u32 { s.refresh })
         if waiting != 0 { discard sit.RemoveSource(waiting) }
         const source = sit.AddTimeout(0, 150, fn() bool {
-            columns.Edit(fn(&s columnState) void { s.refresh = 0 })
-            discard refreshColumns()
-            false
-        })
+                columns.Edit(fn(&s columnState) void { s.refresh = 0 })
+                discard refreshColumns()
+                false
+            })
         columns.Edit(fn(&s columnState) void capture(source) { s.refresh = source })
     })
 }
@@ -185,16 +185,16 @@ fn fillColumn(index i32, location String, pane sinty.ColumnBrowserPane) void {
             var all = col.NewVec<FileItem>()
             all.Push(connectServerItem())
             items.Each(fn(at i32, item FileItem) void capture(&all) {
-                discard at
-                all.Push(item.Clone())
-            })
+                    discard at
+                    all.Push(item.Clone())
+                })
             showColumn(index, pane, all)
         })
         return
     }
     const request = ListingRequest {
         Location = text.Copy(location) ShowHidden = prefs().GetBoolean("show-hidden") Method = "name" Ascending = true Search = ""
-        Shared = texts.NewList()
+        Shared = texts.NewList() Filter = pickerFilter()
     }
     const place = text.Copy(location)
     discard sinty.RunCancellable<Listing>(
@@ -228,9 +228,9 @@ fn showColumn(index i32, pane sinty.ColumnBrowserPane, items col.Vec<FileItem>) 
         const row = columnRow(item)
         if open != "" && item.Location == open {
             discard sit.AddIdle(200, fn() bool capture(list, row) {
-                list.SelectRow(row)
-                false
-            })
+                    list.SelectRow(row)
+                    false
+                })
         }
         list.Append(row)
     })

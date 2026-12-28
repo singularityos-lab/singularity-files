@@ -64,6 +64,7 @@ fn listingRequest(location String) ListingRequest {
         Location = text.Copy(location) ShowHidden = settings.GetBoolean("show-hidden") Method = settings.GetString("sort-method")
         Ascending = settings.GetString("sort-order") == "ascending" Search = currentSearch()
         Shared = if inLinux || inDev { ushSharedDirs(inDev) } else { texts.NewList() }
+        Filter = pickerFilter()
     }
 }
 
@@ -94,15 +95,15 @@ fn navigateThen(location String, $done fn() void) void {
         stop,
         fn(asked concurrent.Cancellation) Listing capture($request, $dispatcher, $early, generation) {
             listFolder(request, asked, fn(first col.Vec<FileItem>) void capture(dispatcher, early, generation) {
-                const items = col.CloneVec<FileItem>(first)
-                const folder = text.Copy(early)
-                dispatcher.Post(fn() void capture($items, $folder, generation) {
-                    if generation != currentGeneration() return
-                    openedFolder(folder, generation)
-                    showItems(items)
-                    showViewMode()
+                    const items = col.CloneVec<FileItem>(first)
+                    const folder = text.Copy(early)
+                    dispatcher.Post(fn() void capture($items, $folder, generation) {
+                            if generation != currentGeneration() return
+                            openedFolder(folder, generation)
+                            showItems(items)
+                            showViewMode()
+                        })
                 })
-            })
         },
         fn(listing Listing) void capture($place, generation, $done) {
             if generation != currentGeneration() return
@@ -238,6 +239,7 @@ fn sortFiles() void {
     const request = ListingRequest {
         Location = "" ShowHidden = true Method = settings.GetString("sort-method")
         Ascending = settings.GetString("sort-order") == "ascending" Search = "" Shared = texts.NewList()
+        Filter = pickerFilter()
     }
     arrange(&items, request)
     showItems(items)

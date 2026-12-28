@@ -18,6 +18,8 @@ struct ListingRequest {
     Search String
     /// The folders that stand in for a folder of the same name here.
     Shared texts.List
+    /// The kind of file to keep, as fileFilterMatches reads it, or "" for every file.
+    Filter String
 }
 
 struct Listing {
@@ -30,6 +32,7 @@ fn copyRequest(request ListingRequest) ListingRequest {
     ListingRequest {
         Location = text.Copy(request.Location) ShowHidden = request.ShowHidden Method = text.Copy(request.Method)
         Ascending = request.Ascending Search = text.Copy(request.Search) Shared = request.Shared.Copy()
+        Filter = text.Copy(request.Filter)
     }
 }
 
@@ -216,17 +219,63 @@ fn folderProblem(folder String) String {
     }
 }
 
-/// Puts folders first, orders the rows and keeps the ones a search asks for.
+/// Reads a pattern without regard to case: "*.[dD][eE][bB]" is "*.deb".
+fn plainPattern(pattern String) String {
+    var plain = text.NewBuilder()
+    const length = text.ByteLen(pattern)
+    var index u64 = 0
+    while index < length {
+        const pair = texts.Slice(pattern, index, if index + 4 < length { index + 4 } else { length })
+        if text.ByteLen(pair) == 4 && text.StartsWith(pair, "[") && text.EndsWith(pair, "]") {
+            const first = gio.Utf8Strdown(texts.Slice(pair, 1, 2))
+            if first == gio.Utf8Strdown(texts.Slice(pair, 2, 3)) {
+                discard plain.Write(first)
+                index += 4
+                continue
+            }
+        }
+        discard plain.Write(texts.Slice(pattern, index, index + 1))
+        index += 1
+    }
+    const found = plain.Finish() else { return gio.Utf8Strdown(pattern) }
+    gio.Utf8Strdown(found)
+}
+
+/// Tells whether a file is of a kind: a name, then rules after tabs, "G" with a pattern or "M" with a content type.
+fn fileFilterMatches(filter String, name String, contentType String) bool {
+    const rules = texts.Split(filter, 9)
+    if rules.Len() < 2 return true
+    const lower = gio.Utf8Strdown(name)
+    var index = 1
+    while index < rules.Len() {
+        const rule = rules.At(index)
+        index += 1
+        if rule == "" continue
+        const value = texts.Slice(rule, 1, text.ByteLen(rule))
+        if text.StartsWith(rule, "G") {
+            if gio.PatternMatchSimple(plainPattern(value), lower) return true
+            continue
+        }
+        if gio.ContentTypeIsA(contentType, value) return true
+        if text.EndsWith(value, "/*") && text.StartsWith(contentType, withoutEnd(value, "*")) return true
+    }
+    false
+}
+
+/// Puts folders first, orders the rows and keeps the ones a search or a file chooser asks for.
 fn arrange(&items col.Vec<FileItem>, request ListingRequest) void {
     const method = text.Copy(request.Method)
     const ascending = request.Ascending
     items.Sort(fn(a FileItem, b FileItem) i32 capture(method, ascending) { compareItems(a, b, method, ascending) })
-    if request.Search == "" return
+    if request.Search == "" && request.Filter == "" return
     const wanted = gio.Utf8Strdown(request.Search)
+    const filter = text.Copy(request.Filter)
     var index = items.Len() - 1
     while index >= 0 {
         var keep = false
-        items.Visit(index, fn(item FileItem) void capture(&keep, wanted) { keep = text.Contains(gio.Utf8Strdown(item.Name), wanted) })
+        items.Visit(index, fn(item FileItem) void capture(&keep, wanted, filter) {
+            keep = text.Contains(gio.Utf8Strdown(item.Name), wanted) && (item.IsFolder || fileFilterMatches(filter, item.Name, item.ContentType))
+        })
         if !keep { discard items.RemoveAt(index) }
         index -= 1
     }

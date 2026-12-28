@@ -220,6 +220,7 @@ fn buildBar(window sinty.AppWindow) barParts {
     window.AddBubbleWidget(bubble)
     const find = sit.NewButtonFromIconName("system-search-symbolic")
     if picker {
+        addFilterChoice(window)
         const accept = window.AddBubbleSuggestedAction(acceptButtonLabel(), fn() void { submitPicker() })
         accept.SetUseUnderline(pickerAcceptLabel().IsSome())
     } else {
@@ -232,6 +233,27 @@ fn buildBar(window sinty.AppWindow) barParts {
         })
     }
     barParts { back = back forward = forward path = parts find = find }
+}
+
+/// Lets the person change the kind of file shown, when the asking app takes more than one.
+fn addFilterChoice(window sinty.AppWindow) void {
+    const filters = pickerFilters()
+    if filters.Len() < 2 { return }
+    var names = texts.NewList()
+    var index = 0
+    while index < filters.Len() {
+        names.Append(texts.Split(filters.At(index), 9).At(0))
+        index += 1
+    }
+    const choice = sinty.NewChoiceButtonFromStrings(names)
+    const first = u32.From(pickerFilterIndex()) else { 0 }
+    choice.SetSelected(first)
+    choice.OnSelected(fn(at u32) void {
+        const index = i32.From(at) else { return }
+        setPickerFilter(index)
+        refreshFolder()
+    })
+    window.AddBubbleWidget(choice.Button)
 }
 
 fn viewIcon(mode String) String {
@@ -331,9 +353,9 @@ fn watchVolumes() void {
         if pickerActive() { rebuildPickerDevices() } else { rebuildDevices() }
     })
     if !pickerActive() { discard services.WatchDriveHealth(fn(change services.DriveHealthChange) void {
-        discard change
-        rebuildDevices()
-    }) }
+            discard change
+            rebuildDevices()
+        }) }
 }
 
 fn buildSidebar(window sinty.AppWindow, bookmarks sit.Box, devices sit.Box) sit.Box {

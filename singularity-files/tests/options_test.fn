@@ -10,9 +10,9 @@ fn asked(words [String]) texts.List {
 
 test "the command of the file chooser portal is accepted" {
     match filesOptions().Parse(asked([
-        "singularity-files", "--portal-mode", "--title=Open File", "--multiple", "--save", "--directory", "--current-name=a.txt",
-        "--current-folder=/tmp", "--accept-label=Open", "--parent=wayland:x", "--caller=dev.sinty.edit"
-    ])) {
+                "singularity-files", "--portal-mode", "--title=Open File", "--multiple", "--save", "--directory", "--current-name=a.txt",
+                "--current-folder=/tmp", "--accept-label=Open", "--parent=wayland:x", "--caller=dev.sinty.edit", "--filter=Pictures\tMimage/*", "--current-filter=0"
+            ])) {
         Ok(parsed): {
             expect(parsed.Has("portal-mode"))
             expect(parsed.Has("caller"))
