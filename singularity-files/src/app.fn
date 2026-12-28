@@ -274,9 +274,12 @@ fn main(args [String]) i32 {
         Some(status): { return status }
         None: {}
     }
-    sinty.RunApp<filesApp>(applicationId(args), "singularity-files", tr("Files"), false, args, fn(host sinty.AppHost) filesApp {
+    const status = sinty.ServeApp<filesApp>(applicationId(args), "singularity-files", tr("Files"), false, args, fn(host sinty.AppHost) filesApp {
         filesApp { host = host }
     })
+    saveFolder()
+    sit.EndProcess(status)
+    status
 }
 
 fn heldText(value Option<String>) String {

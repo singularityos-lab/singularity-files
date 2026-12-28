@@ -119,6 +119,29 @@ fn navigateThen(location String, $done fn() void) void {
     )
 }
 
+/// The folder to open at the next start, empty once the settings hold it.
+@threadlocal
+var unsavedFolder String = ""
+
+/// Keeps location as the folder of the next start once the user stops there: every program that follows the settings
+/// wakes up at each write.
+fn rememberFolder(location String) void {
+    const waiting = unsavedFolder.With(fn(held String) bool { held != "" })
+    unsavedFolder.Edit(fn(&held String) void capture(location) { held = text.Copy(location) })
+    if waiting return
+    discard sit.AddTimeout(0, 3000, fn() bool {
+        saveFolder()
+        false
+    })
+}
+
+/// Writes the folder rememberFolder still holds.
+fn saveFolder() void {
+    const location = unsavedFolder.With(fn(held String) String { text.Copy(held) })
+    unsavedFolder.Edit(fn(&held String) void { held = "" })
+    if location != "" { discard prefs().SetString("last-folder", locationUri(location)) }
+}
+
 /// Points the window at a folder that could be read.
 fn openedFolder(location String, generation u64) void {
     const known = openedGeneration.Edit(fn(&last u64) bool capture(generation) {
@@ -131,7 +154,7 @@ fn openedFolder(location String, generation u64) void {
     updateMenuActions()
     const ui = shownUi() else { return }
     ui.EmptyTrashButton.SetVisible(inTrash())
-    if !isAddress(location) { discard prefs().SetString("last-folder", locationUri(location)) }
+    if !isAddress(location) { rememberFolder(location) }
     updatePathBar(location)
     syncArchiveBanner(location)
     syncSystemBanner(location)

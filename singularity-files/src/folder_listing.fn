@@ -156,7 +156,10 @@ fn hiddenNames(folder String) texts.List {
     texts.Split(content, 10)
 }
 
-/// Reads the rows of a folder and calls early once, with the first ones, when there are many.
+/// How long a folder may take before the rows read so far are shown, in microseconds.
+fn patience() i64 { 400000 }
+
+/// Reads the rows of a folder and calls early once, with the first ones, when the folder is slow.
 fn listFolder(request ListingRequest, stop concurrent.Cancellation, early fn(col.Vec<FileItem>) void) Listing {
     if request.Location == "trash://" || request.Location == "trash:///" {
         var trashed = listTrash()
@@ -170,6 +173,7 @@ fn listFolder(request ListingRequest, stop concurrent.Cancellation, early fn(col
     }
     const hidden = hiddenNames(folder)
     const inside = isAddress(request.Location)
+    const started = gio.GetMonotonicTime()
     var told = false
     var index = 0
     while index < names.Len() {
@@ -182,7 +186,7 @@ fn listFolder(request ListingRequest, stop concurrent.Cancellation, early fn(col
         var item = found
         if inside { item.Location = joined(request.Location, name) }
         items.Push($item)
-        if !told && items.Len() >= 20 && index % 50 == 0 {
+        if !told && items.Len() >= 20 && index % 10 == 0 && gio.GetMonotonicTime() - started > patience() {
             told = true
             var first = col.CloneVec<FileItem>(items)
             arrange(&first, request)
