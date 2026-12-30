@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Files
+Name[es]=Archivos
+Name[it]=File
 Comment=Browse, open and share files
+Comment[es]=Explora, abre y comparte archivos
+Comment[it]=Sfoglia, apri e condividi i file
 Exec=singularity-files %U
 Icon=dev.sinty.files
 Type=Application

@@ -185,12 +185,12 @@ fn listColumn(table sit.ColumnView, title String, factory sit.SignalListItemFact
 fn setupList(list sinty.DataListView) void {
     const table = list.Columns()
     table.AddCssClass("file-view")
-    const name = listColumn(table, "Name", nameFactory(), 0)
+    const name = listColumn(table, tr("Name"), nameFactory(), 0)
     name.SetExpand(true)
-    const author = listColumn(table, "Author", authorFactory(), 150)
-    const size = listColumn(table, "Size", textFactory(.End, 0, 0, false, false, sizeText), 0)
-    const kind = listColumn(table, "Type", textFactory(.Start, 12, 0, true, true, kindText), 140)
-    const modified = listColumn(table, "Modified", textFactory(.End, 0, 12, true, false, modifiedText), 90)
+    const author = listColumn(table, tr("Author"), authorFactory(), 150)
+    const size = listColumn(table, tr("Size"), textFactory(.End, 0, 0, false, false, sizeText), 0)
+    const kind = listColumn(table, tr("Type"), textFactory(.Start, 12, 0, true, true, kindText), 140)
+    const modified = listColumn(table, tr("Modified"), textFactory(.End, 0, 12, true, false, modifiedText), 90)
     shownColumns.Edit(fn(&held Option<listColumns>) void capture(author, size, kind, modified) {
         held = .Some(listColumns { author = author size = size kind = kind modified = modified })
     })
@@ -242,9 +242,9 @@ fn followHeaders(table sit.ColumnView) void {
 }
 
 fn sortMethodOf(title String) String {
-    if title == "Size" return "size"
-    if title == "Type" return "type"
-    if title == "Modified" return "date"
+    if text.Equal(title, tr("Size")) return "size"
+    if text.Equal(title, tr("Type")) return "type"
+    if text.Equal(title, tr("Modified")) return "date"
     "name"
 }
 
@@ -380,12 +380,12 @@ fn setupFileView(container sit.ScrolledWindow) fileViews {
     stack.SetTransitionType(.Crossfade)
     const list = sinty.NewDataListView()
     setupList(list)
-    discard stack.AddTitled(list.Root, "list", "List")
+    discard stack.AddTitled(list.Root, "list", tr("List"))
     const grid = sinty.NewDataGridView()
     setupGrid(grid)
     addViewKeys(list.Columns())
     addViewKeys(grid.Grid())
-    discard stack.AddTitled(grid.Root, "grid", "Grid")
+    discard stack.AddTitled(grid.Root, "grid", tr("Grid"))
     const empty = sit.NewBox(.Vertical, 0)
     empty.SetHexpand(true)
     empty.SetVexpand(true)
@@ -399,7 +399,7 @@ fn setupFileView(container sit.ScrolledWindow) fileViews {
     stack.AddController(menu)
     const network = sinty.NewStatusPage(
         "network-workgroup-symbolic", tr("No Network Shares Found"),
-        "No Samba/SMB shares were discovered on the local network.\nUse \"Connect to Server\" at the top of this page to connect to a specific address."
+        tr("No Samba/SMB shares were discovered on the local network.\nUse \"Connect to Server\" at the top of this page to connect to a specific address.")
     )
     discard stack.AddNamed(network.Root, "network-empty")
     const browser = sinty.NewColumnBrowser()

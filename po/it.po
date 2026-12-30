@@ -1,0 +1,1245 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-files\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%.0f%% of the original size"
+msgstr "%.0f%% della dimensione originale"
+
+#, c-format
+msgid "%.0f%% of the original size, %.0f%% saved"
+msgstr "%.0f%% della dimensione originale, %.0f%% risparmiato"
+
+msgid "%H:%M"
+msgstr "%H:%M"
+
+#, c-format
+msgid "%Y-%m-%d"
+msgstr "%d/%m/%Y"
+
+#, c-format
+msgid "%b %d"
+msgstr "%d %b"
+
+#, c-format
+msgid "%d file"
+msgid_plural "%d files"
+msgstr[0] "%d file"
+msgstr[1] "%d file"
+
+#, c-format
+msgid "%d file operation"
+msgid_plural "%d file operations"
+msgstr[0] "%d operazione sui file"
+msgstr[1] "%d operazioni sui file"
+
+#, c-format
+msgid "%d folder"
+msgid_plural "%d folders"
+msgstr[0] "%d cartella"
+msgstr[1] "%d cartelle"
+
+#, c-format
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] "%d elemento"
+msgstr[1] "%d elementi"
+
+#, c-format
+msgid "%d item in %s"
+msgid_plural "%d items in %s"
+msgstr[0] "%d elemento in %s"
+msgstr[1] "%d elementi in %s"
+
+#, c-format
+msgid "%d item skipped"
+msgid_plural "%d items skipped"
+msgstr[0] "%d elemento saltato"
+msgstr[1] "%d elementi saltati"
+
+#, c-format
+msgid "%d more"
+msgid_plural "%d more"
+msgstr[0] "Altri %d"
+msgstr[1] "Altri %d"
+
+#, c-format
+msgid "%d unsafe item was not extracted"
+msgid_plural "Skipped %d unsafe items"
+msgstr[0] "%d elemento non sicuro non è stato estratto"
+msgstr[1] "%d elementi non sicuri non sono stati estratti"
+
+#, c-format
+msgid "%s free"
+msgstr "%s liberi"
+
+#, c-format
+msgid "%s in %d part"
+msgid_plural "%s in %d parts"
+msgstr[0] "%s in %d parte"
+msgstr[1] "%s in %d parti"
+
+#, c-format
+msgid "%s of %s used"
+msgstr "%s di %s usati"
+
+#, c-format
+msgid "%s stopped sharing %s."
+msgstr "%s ha smesso di condividere %s."
+
+#, c-format
+msgid "%s, not mounted"
+msgstr "%s, non montato"
+
+#, c-format
+msgid "%s, protected with a password"
+msgstr "%s, protetto da password"
+
+#, c-format
+msgid "%s, sign-in expired"
+msgstr "%s, accesso scaduto"
+
+#, c-format
+msgid "%s, waiting for your choice"
+msgstr "%s, in attesa della tua scelta"
+
+#, c-format
+msgid "%u item"
+msgid_plural "%u items"
+msgstr[0] "%u elemento"
+msgstr[1] "%u elementi"
+
+msgid "1 GB"
+msgstr "1 GB"
+
+msgid "100 MB"
+msgstr "100 MB"
+
+msgid "4 GB"
+msgstr "4 GB"
+
+msgid "700 MB"
+msgstr "700 MB"
+
+#, c-format
+msgid "A file named “%s” already exists here"
+msgstr "Qui esiste già un file chiamato “%s”"
+
+msgid "A folder containing Templates can't be a template"
+msgstr "Una cartella che contiene Modelli non può essere un modello"
+
+#, c-format
+msgid "A folder named “%s” already exists here"
+msgstr "Qui esiste già una cartella chiamata “%s”"
+
+msgid "AES-256, file names stay visible"
+msgstr "AES-256, i nomi dei file restano visibili"
+
+msgid "Actual Size"
+msgstr "Dimensioni reali"
+
+msgid "Add to Bookmarks"
+msgstr "Aggiungi ai segnalibri"
+
+msgid "Already There"
+msgstr "Già presente"
+
+msgid "An item with this name already exists."
+msgstr "Esiste già un elemento con questo nome."
+
+msgid "App that asked for the file"
+msgstr "App che ha chiesto il file"
+
+msgid "Archive"
+msgstr "Archivio"
+
+msgid "Archive name"
+msgstr "Nome dell'archivio"
+
+msgid "Archive not found."
+msgstr "Archivio non trovato."
+
+msgid "Asks about files present in both"
+msgstr "Chiede cosa fare dei file presenti in entrambe"
+
+msgid "Author"
+msgstr "Autore"
+
+msgid "Back"
+msgstr "Indietro"
+
+msgid "Being Copied"
+msgstr "In copia"
+
+msgid "Being Moved"
+msgstr "In spostamento"
+
+msgid "Bigger Icons (Ctrl+Plus)"
+msgstr "Icone più grandi (Ctrl+Più)"
+
+msgid "Bookmarks"
+msgstr "Segnalibri"
+
+msgid "Can't copy a folder into itself."
+msgstr "Impossibile copiare una cartella dentro sé stessa."
+
+msgid "Cancel"
+msgstr "Annulla"
+
+msgid "Cancel all operations"
+msgstr "Annulla tutte le operazioni"
+
+msgid "Cancelled"
+msgstr "Annullato"
+
+msgid "Can’t rename file, filename already exists"
+msgstr "Impossibile rinominare il file, il nome esiste già"
+
+msgid "Choose a folder"
+msgstr "Scegli una cartella"
+
+msgid "Choose files instead of managing them"
+msgstr "Scegli file invece di gestirli"
+
+msgid "Choose more than one file"
+msgstr "Scegli più di un file"
+
+msgid "Choose where to save a file"
+msgstr "Scegli dove salvare un file"
+
+msgid "Clear Search"
+msgstr "Cancella ricerca"
+
+msgid "Click to mount"
+msgstr "Fai clic per montare"
+
+msgid "Close"
+msgstr "Chiudi"
+
+msgid "Close Window"
+msgstr "Chiudi finestra"
+
+msgid "Column View"
+msgstr "Vista a colonne"
+
+msgid "Compress Selected…"
+msgstr "Comprimi selezionati…"
+
+msgid "Compressed file"
+msgstr "File compresso"
+
+msgid "Compressed:"
+msgstr "Compresso:"
+
+msgid "Compression"
+msgstr "Compressione"
+
+msgid "Compress…"
+msgstr "Comprimi…"
+
+msgid "Confirm Password"
+msgstr "Conferma password"
+
+msgid "Connect"
+msgstr "Connetti"
+
+msgid "Connect to Server"
+msgstr "Connetti al server"
+
+msgid "Contents:"
+msgstr "Contenuto:"
+
+msgid "Copy"
+msgstr "Copia"
+
+msgid "Copy Link"
+msgstr "Copia link"
+
+msgid "Copy Path"
+msgstr "Copia percorso"
+
+#, c-format
+msgid "Copying %d item to %s"
+msgid_plural "Copying %d items to %s"
+msgstr[0] "Copia di %d elemento in %s"
+msgstr[1] "Copia di %d elementi in %s"
+
+#, c-format
+msgid "Copying %s"
+msgstr "Copia di %s"
+
+msgid "Could Not Open This Account"
+msgstr "Impossibile aprire questo account"
+
+msgid "Could Not Open This Folder"
+msgstr "Impossibile aprire questa cartella"
+
+msgid "Could Not Reach the Server"
+msgstr "Impossibile raggiungere il server"
+
+#, c-format
+msgid "Couldn't Open \"%s\""
+msgstr "Impossibile aprire \"%s\""
+
+#, c-format
+msgid "Couldn't create %s"
+msgstr "Impossibile creare %s"
+
+#, c-format
+msgid "Couldn't create %s: %s"
+msgstr "Impossibile creare %s: %s"
+
+msgid "Couldn't create the archive."
+msgstr "Impossibile creare l'archivio."
+
+#, c-format
+msgid "Couldn't delete %s"
+msgstr "Impossibile eliminare %s"
+
+msgid "Couldn't finish the archive."
+msgstr "Impossibile completare l'archivio."
+
+#, c-format
+msgid "Couldn't open %s"
+msgstr "Impossibile aprire %s"
+
+#, c-format
+msgid "Couldn't open \"%s\"."
+msgstr "Impossibile aprire \"%s\"."
+
+msgid "Couldn't open the archive."
+msgstr "Impossibile aprire l'archivio."
+
+#, c-format
+msgid "Couldn't read \"%s\"."
+msgstr "Impossibile leggere \"%s\"."
+
+msgid "Couldn't read the archive."
+msgstr "Impossibile leggere l'archivio."
+
+#, c-format
+msgid "Couldn't rename %s"
+msgstr "Impossibile rinominare %s"
+
+#, c-format
+msgid "Couldn't save %s"
+msgstr "Impossibile salvare %s"
+
+#, c-format
+msgid "Couldn't save the template: %s"
+msgstr "Impossibile salvare il modello: %s"
+
+#, c-format
+msgid "Couldn't send to %s: %s"
+msgstr "Impossibile inviare a %s: %s"
+
+#, c-format
+msgid "Couldn't upload %s"
+msgstr "Impossibile caricare %s"
+
+msgid "Couldn't write the extracted file."
+msgstr "Impossibile scrivere il file estratto."
+
+msgid "Create"
+msgstr "Crea"
+
+msgid "Create Archive"
+msgstr "Crea archivio"
+
+#, c-format
+msgid "Creating %s"
+msgstr "Creazione di %s"
+
+msgid "Creating this format is unsupported."
+msgstr "La creazione di questo formato non è supportata."
+
+msgid "Cut"
+msgstr "Taglia"
+
+msgid "Date Modified"
+msgstr "Data di modifica"
+
+msgid "Delete"
+msgstr "Elimina"
+
+#, c-format
+msgid "Delete %d Item?"
+msgid_plural "Delete %d Items?"
+msgstr[0] "Eliminare %d elemento?"
+msgstr[1] "Eliminare %d elementi?"
+
+#, c-format
+msgid "Delete %s?"
+msgstr "Eliminare %s?"
+
+msgid "Delete Permanently"
+msgstr "Elimina definitivamente"
+
+#, c-format
+msgid "Deletes it from %s permanently."
+msgstr "Lo elimina definitivamente da %s."
+
+#, c-format
+msgid "Deletes them from %s permanently."
+msgstr "Li elimina definitivamente da %s."
+
+msgid "Delete…"
+msgstr "Elimina…"
+
+msgid "Developer files"
+msgstr "File per sviluppatori"
+
+msgid "Devices"
+msgstr "Dispositivi"
+
+msgid "Disks"
+msgstr "Dischi"
+
+msgid "Do the same for every file that already exists"
+msgstr "Fai lo stesso per ogni file già esistente"
+
+msgid "Do the same for every folder that already exists"
+msgstr "Fai lo stesso per ogni cartella già esistente"
+
+msgid "Documents"
+msgstr "Documenti"
+
+msgid "Don't Keep Offline"
+msgstr "Non tenere fuori linea"
+
+msgid "Done"
+msgstr "Fatto"
+
+#, c-format
+msgid "Done, %s"
+msgstr "Fatto, %s"
+
+msgid "Downloads"
+msgstr "Scaricati"
+
+#, c-format
+msgid "Drop files here to send them to %s"
+msgstr "Trascina qui i file da inviare a %s"
+
+#, c-format
+msgid "Drop files on %s to send"
+msgstr "Trascina i file su %s per inviarli"
+
+msgid "Edit"
+msgstr "Modifica"
+
+msgid "Empty"
+msgstr "Vuoto"
+
+msgid "Empty Folder"
+msgstr "Cartella vuota"
+
+msgid "Empty Trash"
+msgstr "Svuota il Cestino"
+
+msgid "Enclosing Folder"
+msgstr "Cartella superiore"
+
+msgid "Enter Location"
+msgstr "Inserisci posizione"
+
+msgid "Enter a name"
+msgstr "Inserisci un nome"
+
+msgid "Enter an archive name."
+msgstr "Inserisci un nome per l'archivio."
+
+msgid "Enter file name"
+msgstr "Inserisci il nome del file"
+
+msgid "Extract"
+msgstr "Estrai"
+
+msgid "Extract Here"
+msgstr "Estrai qui"
+
+msgid "Extract To"
+msgstr "Estrai in"
+
+msgid "Extract To…"
+msgstr "Estrai in…"
+
+#, c-format
+msgid "Extracted to \"%s\""
+msgstr "Estratto in \"%s\""
+
+#, c-format
+msgid "Extracting %s"
+msgstr "Estrazione di %s"
+
+msgid "Extract…"
+msgstr "Estrai…"
+
+msgid "FOLDER"
+msgstr "CARTELLA"
+
+msgid "Failed to launch terminal:"
+msgstr "Impossibile avviare il terminale:"
+
+#, c-format
+msgid "Failed: %s"
+msgstr "Non riuscito: %s"
+
+msgid "Failing"
+msgstr "In avaria"
+
+msgid "Fast"
+msgstr "Veloce"
+
+msgid "File"
+msgstr "File"
+
+msgid "File Already Exists"
+msgstr "Il file esiste già"
+
+msgid "File System"
+msgstr "File system"
+
+msgid "File names cannot contain “/”"
+msgstr "I nomi dei file non possono contenere “/”"
+
+msgid "File not found"
+msgstr "File non trovato"
+
+msgid "Files"
+msgstr "File"
+
+msgid "Files is still copying or moving. Wait until it finishes."
+msgstr "File sta ancora copiando o spostando. Aspetta che finisca."
+
+msgid "Find"
+msgstr "Trova"
+
+msgid "Folder"
+msgstr "Cartella"
+
+msgid "Folder Already Exists"
+msgstr "La cartella esiste già"
+
+msgid "Folder No Longer Shared"
+msgstr "Cartella non più condivisa"
+
+msgid "Folder Not Found"
+msgstr "Cartella non trovata"
+
+msgid "Folder name"
+msgstr "Nome della cartella"
+
+msgid "Folder to start from"
+msgstr "Cartella di partenza"
+
+msgid "Folders Only"
+msgstr "Solo cartelle"
+
+msgid "Folders and Files"
+msgstr "Cartelle e file"
+
+msgid "For example sftp://user@host"
+msgstr "Per esempio sftp://utente@host"
+
+msgid "Format"
+msgstr "Formato"
+
+msgid "Format:"
+msgstr "Formato:"
+
+msgid "Forward"
+msgstr "Avanti"
+
+msgid "Go"
+msgstr "Vai"
+
+msgid "Go Home"
+msgstr "Vai alla Home"
+
+msgid "Go to Home"
+msgstr "Vai alla Home"
+
+msgid "Grid"
+msgstr "Griglia"
+
+msgid "Grid View"
+msgstr "Vista griglia"
+
+msgid "HANDLE"
+msgstr "RIFERIMENTO"
+
+msgid "Hide"
+msgstr "Nascondi"
+
+msgid "Home"
+msgstr "Home"
+
+msgid "ID"
+msgstr "ID"
+
+msgid "Identical files."
+msgstr "File identici."
+
+#, c-format
+msgid "In %s"
+msgstr "In %s"
+
+msgid "In the Archive"
+msgstr "Nell'archivio"
+
+#, c-format
+msgid "Inside \"%s\", read only until extracted."
+msgstr "Contenuto di \"%s\", in sola lettura finché non lo estrai."
+
+msgid "Invalid filename"
+msgstr "Nome del file non valido"
+
+msgid "Keep Both"
+msgstr "Conserva entrambi"
+
+msgid "Keep Offline"
+msgstr "Tieni fuori linea"
+
+msgid "Keep both as"
+msgstr "Tieni entrambi come"
+
+msgid "Kind of file to show"
+msgstr "Tipo di file da mostrare"
+
+msgid "Label of the button that confirms"
+msgstr "Etichetta del pulsante di conferma"
+
+msgid "Larger"
+msgstr "Più grande"
+
+msgid "Linux files"
+msgstr "File di Linux"
+
+msgid "List"
+msgstr "Elenco"
+
+msgid "List View"
+msgstr "Vista elenco"
+
+msgid "Location:"
+msgstr "Posizione:"
+
+msgid "Merge"
+msgstr "Unisci"
+
+msgid "Modified"
+msgstr "Modificato"
+
+msgid "Modified:"
+msgstr "Modificato:"
+
+msgid "Move to Trash"
+msgstr "Sposta nel cestino"
+
+msgid "Moved or deleted on the server."
+msgstr "Spostata o eliminata sul server."
+
+msgid "Moves the existing item to the Trash"
+msgstr "Sposta l'elemento esistente nel Cestino"
+
+#, c-format
+msgid "Moving %d item to %s"
+msgid_plural "Moving %d items to %s"
+msgstr[0] "Spostamento di %d elemento in %s"
+msgstr[1] "Spostamento di %d elementi in %s"
+
+#, c-format
+msgid "Moving %d item to Trash"
+msgid_plural "Moving %d items to Trash"
+msgstr[0] "Spostamento di %d elemento nel Cestino"
+msgstr[1] "Spostamento di %d elementi nel Cestino"
+
+#, c-format
+msgid "Moving %s"
+msgstr "Spostamento di %s"
+
+#, c-format
+msgid "Moving %s to Trash"
+msgstr "Spostamento di %s nel Cestino"
+
+msgid "Music"
+msgstr "Musica"
+
+msgid "NAME"
+msgstr "NOME"
+
+msgid "NUMBER"
+msgstr "NUMERO"
+
+msgid "Name"
+msgstr "Nome"
+
+msgid "Name proposed for the file"
+msgstr "Nome proposto per il file"
+
+msgid "Name:"
+msgstr "Nome:"
+
+msgid "Names cannot contain \"/\"."
+msgstr "I nomi non possono contenere \"/\"."
+
+msgid "Names cannot contain line breaks or tabs"
+msgstr "I nomi non possono contenere interruzioni di riga o tabulazioni"
+
+msgid "Names cannot contain “/”"
+msgstr "I nomi non possono contenere “/”"
+
+msgid "Names starting with a dot are hidden"
+msgstr "I nomi che iniziano con un punto sono nascosti"
+
+msgid "Network"
+msgstr "Rete"
+
+msgid "New Document"
+msgstr "Nuovo documento"
+
+msgid "New Folder"
+msgstr "Nuova cartella"
+
+msgid "New Folder…"
+msgstr "Nuova cartella…"
+
+msgid "New Window"
+msgstr "Nuova finestra"
+
+msgid "Newer"
+msgstr "Più recente"
+
+msgid "No Compression"
+msgstr "Nessuna compressione"
+
+msgid "No Matches"
+msgstr "Nessuna corrispondenza"
+
+msgid "No Network Shares Found"
+msgstr "Nessuna condivisione di rete trovata"
+
+msgid "No Recent Files"
+msgstr "Nessun file recente"
+
+msgid "No Samba/SMB shares were discovered on the local network.\nUse \"Connect to Server\" at the top of this page to connect to a specific address."
+msgstr "Nessuna condivisione Samba/SMB trovata nella rete locale.\nUsa \"Connetti al server\" in cima a questa pagina per collegarti a un indirizzo preciso."
+
+msgid "No files"
+msgstr "Nessun file"
+
+msgid "Normal"
+msgstr "Normale"
+
+msgid "OK"
+msgstr "OK"
+
+msgid "Off"
+msgstr "Disattivato"
+
+#, c-format
+msgid "Offline, %u change waits to upload"
+msgid_plural "Offline, %u changes to upload"
+msgstr[0] "Non in linea, %u modifica da caricare"
+msgstr[1] "Non in linea, %u modifiche da caricare"
+
+msgid "Offline, local copies available"
+msgstr "Non in linea, copie locali disponibili"
+
+msgid "Online Account"
+msgstr "Account online"
+
+msgid "Online Account Unavailable"
+msgstr "Account online non disponibile"
+
+msgid "Online Accounts"
+msgstr "Account online"
+
+msgid "Open"
+msgstr "Apri"
+
+msgid "Open Documents"
+msgstr "Apri Documenti"
+
+msgid "Open Downloads"
+msgstr "Apri Scaricati"
+
+msgid "Open Home"
+msgstr "Apri la Home"
+
+msgid "Open Settings"
+msgstr "Apri Impostazioni"
+
+msgid "Open Templates Folder"
+msgstr "Apri la cartella dei modelli"
+
+msgid "Open Terminal Here"
+msgstr "Apri il terminale qui"
+
+msgid "Open Top Folder"
+msgstr "Apri la cartella principale"
+
+msgid "Open With…"
+msgstr "Apri con…"
+
+msgid "Open as Folder"
+msgstr "Apri come cartella"
+
+#, c-format
+msgid "Opening %s"
+msgstr "Apro %s"
+
+msgid "Operation not supported"
+msgstr "Operazione non supportata"
+
+msgid "Parts named .001, .002 and so on"
+msgstr "Parti chiamate .001, .002 e così via"
+
+msgid "Password"
+msgstr "Password"
+
+msgid "Password Required"
+msgstr "Password richiesta"
+
+msgid "Password-protected 7z and RAR archives are not supported yet."
+msgstr "Gli archivi 7z e RAR protetti da password non sono ancora supportati."
+
+msgid "Paste"
+msgstr "Incolla"
+
+msgid "Permissions:"
+msgstr "Permessi:"
+
+msgid "Pictures"
+msgstr "Immagini"
+
+msgid "Properties"
+msgstr "Proprietà"
+
+msgid "Protection"
+msgstr "Protezione"
+
+msgid "Quit"
+msgstr "Esci"
+
+msgid "RULES"
+msgstr "REGOLE"
+
+msgid "Ratio:"
+msgstr "Rapporto:"
+
+msgid "Reading the archive…"
+msgstr "Lettura dell'archivio…"
+
+msgid "Recent"
+msgstr "Recenti"
+
+msgid "Recent Files"
+msgstr "File recenti"
+
+msgid "Refresh"
+msgstr "Aggiorna"
+
+msgid "Refresh (F5)"
+msgstr "Aggiorna (F5)"
+
+msgid "Reload"
+msgstr "Ricarica"
+
+msgid "Remove Bookmark"
+msgstr "Rimuovi segnalibro"
+
+msgid "Remove from Bookmarks"
+msgstr "Rimuovi dai segnalibri"
+
+msgid "Rename"
+msgstr "Rinomina"
+
+msgid "Rename File"
+msgstr "Rinomina file"
+
+msgid "Rename Folder"
+msgstr "Rinomina cartella"
+
+msgid "Rename…"
+msgstr "Rinomina…"
+
+msgid "Replace"
+msgstr "Sostituisci"
+
+msgid "Restore"
+msgstr "Ripristina"
+
+msgid "Reverse Order"
+msgstr "Ordine inverso"
+
+msgid "Run as Program"
+msgstr "Esegui come programma"
+
+msgid "Run as program failed:"
+msgstr "Esecuzione come programma non riuscita:"
+
+msgid "Save"
+msgstr "Salva"
+
+msgid "Save File"
+msgstr "Salva file"
+
+msgid "Save a Copy"
+msgstr "Salva una copia"
+
+msgid "Save a Copy…"
+msgstr "Salva una copia…"
+
+msgid "Save as Folder Template"
+msgstr "Salva come modello di cartella"
+
+msgid "Save as Folder Template…"
+msgstr "Salva come modello di cartella…"
+
+#, c-format
+msgid "Saved a copy of %s"
+msgstr "Salvata una copia di %s"
+
+#, c-format
+msgid "Saved as %s"
+msgstr "Salvato come %s"
+
+#, c-format
+msgid "Saved in %d part"
+msgid_plural "Saved in %d parts"
+msgstr[0] "Salvato in %d parte"
+msgstr[1] "Salvato in %d parti"
+
+#, c-format
+msgid "Saved “%s” as a folder template"
+msgstr "“%s” salvata come modello di cartella"
+
+msgid "Search"
+msgstr "Cerca"
+
+msgid "Search…"
+msgstr "Cerca…"
+
+msgid "Select"
+msgstr "Seleziona"
+
+msgid "Select All"
+msgstr "Seleziona tutto"
+
+msgid "Select File"
+msgstr "Seleziona file"
+
+msgid "Select Folder"
+msgstr "Seleziona cartella"
+
+#, c-format
+msgid "Sending %d file to %s"
+msgid_plural "Sending %d files to %s"
+msgstr[0] "Invio di %d file a %s"
+msgstr[1] "Invio di %d file a %s"
+
+msgid "Set as Wallpaper"
+msgstr "Imposta come sfondo"
+
+msgid "Settings"
+msgstr "Impostazioni"
+
+msgid "Share"
+msgstr "Condividi"
+
+msgid "Share Live to View…"
+msgstr "Condividi dal vivo in sola visione…"
+
+msgid "Share Live…"
+msgstr "Condividi dal vivo…"
+
+msgid "Share with Linux"
+msgstr "Condividi con Linux"
+
+msgid "Share with the developer shell"
+msgstr "Condividi con la shell per sviluppatori"
+
+msgid "Shared With Me"
+msgstr "Condivisi con me"
+
+#, c-format
+msgid "Shared by %s"
+msgstr "Condiviso da %s"
+
+#, c-format
+msgid "Shared by %s to view"
+msgstr "Condiviso da %s in sola visione"
+
+msgid "Shared with Linux"
+msgstr "Condiviso con Linux"
+
+msgid "Shared with the developer shell"
+msgstr "Condiviso con la shell per sviluppatori"
+
+msgid "Share…"
+msgstr "Condividi…"
+
+#, c-format
+msgid "Sharing %s with %s"
+msgstr "Condivisione di %s con %s"
+
+msgid "Show"
+msgstr "Mostra"
+
+msgid "Show Hidden Files"
+msgstr "Mostra file nascosti"
+
+msgid "Show Sidebar"
+msgstr "Mostra barra laterale"
+
+msgid "Show columns"
+msgstr "Mostra colonne"
+
+msgid "Sign In Again"
+msgstr "Accedi di nuovo"
+
+#, c-format
+msgid "Sign in to %s again in Settings."
+msgstr "Accedi di nuovo a %s in Impostazioni."
+
+msgid "Size"
+msgstr "Dimensione"
+
+msgid "Size:"
+msgstr "Dimensione:"
+
+msgid "Skip"
+msgstr "Salta"
+
+#, c-format
+msgid "Skipped %s, only files upload"
+msgstr "%s saltato, si caricano solo i file"
+
+msgid "Smaller Icons (Ctrl+Minus)"
+msgstr "Icone più piccole (Ctrl+Meno)"
+
+msgid "Smallest"
+msgstr "Minima dimensione"
+
+msgid "Sort By"
+msgstr "Ordina per"
+
+msgid "Split into Parts"
+msgstr "Dividi in parti"
+
+msgid "Stop Copying"
+msgstr "Interrompi copia"
+
+msgid "Stop Extracting"
+msgstr "Interrompi estrazione"
+
+msgid "Stop Moving"
+msgstr "Interrompi spostamento"
+
+msgid "Stop Sharing Live"
+msgstr "Interrompi la condivisione dal vivo"
+
+msgid "Stop sharing with Linux"
+msgstr "Interrompi condivisione con Linux"
+
+msgid "Stop sharing with the developer shell"
+msgstr "Interrompi condivisione con la shell per sviluppatori"
+
+msgid "Stopped sharing with Linux"
+msgstr "Condivisione con Linux interrotta"
+
+msgid "Stopped sharing with the developer shell"
+msgstr "Condivisione con la shell per sviluppatori interrotta"
+
+msgid "Syncing"
+msgstr "Sincronizzazione"
+
+msgid "System files. Changes here can prevent the computer from starting."
+msgstr "File di sistema. Le modifiche qui possono impedire l'avvio del computer."
+
+msgid "TEXT"
+msgstr "TESTO"
+
+msgid "Template"
+msgstr "Modello"
+
+msgid "The account was removed or its files are off in Settings."
+msgstr "L'account è stato rimosso o i suoi file sono disattivati in Impostazioni."
+
+msgid "The archive is damaged or its format is unsupported."
+msgstr "L'archivio è danneggiato o il suo formato non è supportato."
+
+msgid "The archive is damaged."
+msgstr "L'archivio è danneggiato."
+
+msgid "The passwords differ."
+msgstr "Le password sono diverse."
+
+msgid "This Folder Is Empty"
+msgstr "Questa cartella è vuota"
+
+msgid "This account has no file storage."
+msgstr "Questo account non ha spazio per i file."
+
+msgid "This format does not support passwords."
+msgstr "Questo formato non supporta le password."
+
+msgid "This name is too long"
+msgstr "Questo nome è troppo lungo"
+
+msgid "Title of the file chooser"
+msgstr "Titolo della finestra di scelta"
+
+msgid "Toggle Sidebar (F9)"
+msgstr "Mostra o nascondi la barra laterale (F9)"
+
+msgid "Toggle View (Ctrl+Shift+V)"
+msgstr "Cambia vista (Ctrl+Maiusc+V)"
+
+msgid "Trash"
+msgstr "Cestino"
+
+msgid "Trash Is Empty"
+msgstr "Il Cestino è vuoto"
+
+msgid "Try Again"
+msgstr "Riprova"
+
+msgid "Try in a Virtual Machine"
+msgstr "Prova in una macchina virtuale"
+
+msgid "Type"
+msgstr "Tipo"
+
+msgid "Type:"
+msgstr "Tipo:"
+
+msgid "USB Drive"
+msgstr "Unità USB"
+
+msgid "Uncompressed:"
+msgstr "Non compresso:"
+
+msgid "Unknown"
+msgstr "Sconosciuto"
+
+msgid "Unlock"
+msgstr "Sblocca"
+
+msgid "Unmount"
+msgstr "Smonta"
+
+#, c-format
+msgid "Unmount %s"
+msgstr "Smonta %s"
+
+msgid "Up to date"
+msgstr "Aggiornato"
+
+msgid "Upload"
+msgstr "Caricamento"
+
+#, c-format
+msgid "Upload to %s"
+msgstr "Carica su %s"
+
+#, c-format
+msgid "Uploaded %d file to %s"
+msgid_plural "Uploaded %d files to %s"
+msgstr[0] "%d file caricato su %s"
+msgstr[1] "%d file caricati su %s"
+
+msgid "Upload…"
+msgstr "Carica…"
+
+msgid "Videos"
+msgstr "Video"
+
+msgid "View"
+msgstr "Visualizza"
+
+msgid "Volume"
+msgstr "Volume"
+
+msgid "Which kind of file to show first"
+msgstr "Quale tipo di file mostrare per primo"
+
+msgid "Window the file chooser belongs to"
+msgstr "Finestra a cui appartiene la scelta dei file"
+
+msgid "Working…"
+msgstr "In corso…"
+
+msgid "Worn"
+msgstr "Usurato"
+
+msgid "Write to USB Drive…"
+msgstr "Scrivi su unità USB…"
+
+msgid "Wrong password."
+msgstr "Password errata."
+
+msgid "Your empty template folder"
+msgstr "Il tuo modello di cartella vuota"
+
+#, c-format
+msgid "Your template with %s"
+msgstr "Il tuo modello con %s"
+
+#, c-format
+msgid "Your template with %s and %d more"
+msgid_plural "Your template with %s and %d more"
+msgstr[0] "Il tuo modello con %s e %d altro"
+msgstr[1] "Il tuo modello con %s e altri %d"
+
+msgid "ZIP opens anywhere, 7z is smaller"
+msgstr "ZIP si apre ovunque, 7z è più piccolo"
+
+msgid "Zoom In"
+msgstr "Ingrandisci"
+
+msgid "Zoom Out"
+msgstr "Riduci"
+
+#, c-format
+msgid "\"%s\" in %s"
+msgstr "\"%s\" in %s"
+
+#, c-format
+msgid "\"%s\" is already in \"%s\"."
+msgstr "\"%s\" è già in \"%s\"."
+
+#, c-format
+msgid "\"%s\" is protected"
+msgstr "\"%s\" è protetto"
+
+#, c-format
+msgid "dsh can read and write %s."
+msgstr "dsh può leggere e scrivere %s."
+
+#, c-format
+msgid "dsh no longer has access to %s."
+msgstr "dsh non ha più accesso a %s."
+
+#, c-format
+msgid "ush can read and write %s."
+msgstr "ush può leggere e scrivere %s."
+
+#, c-format
+msgid "ush no longer has access to %s."
+msgstr "ush non ha più accesso a %s."
+
+#, c-format
+msgid "“%s” becomes a New Folder template. Include its files, or folders only?"
+msgstr "“%s” diventa un modello di Nuova cartella. Includere i suoi file o solo le cartelle?"
+
+#, c-format
+msgid "“%s” is reserved by the system"
+msgstr "“%s” è riservato al sistema"

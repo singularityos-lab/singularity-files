@@ -249,7 +249,7 @@ fn rebuildBookmarks() void {
         if !picker && isCloudPath(mark.path) return
         if shown == 0 {
             ui.Bookmarks.Append(sit.NewSeparator(.Horizontal))
-            ui.Bookmarks.Append(sinty.NewSidebarSectionLabel("Bookmarks"))
+            ui.Bookmarks.Append(sinty.NewSidebarSectionLabel(tr("Bookmarks")))
         }
         shown += 1
         addBookmarkButton(ui.Bookmarks, mark.label, mark.path)
@@ -285,7 +285,7 @@ fn addBookmarkButton(box sit.Box, name String, path String) void {
         const menu = sinty.NewContextMenu(button)
         pointMenu(menu, x, y)
         const target = text.Copy(removed)
-        menu.AddItem("Remove Bookmark", "list-remove-symbolic", fn() void capture($target) { removeBookmark(target) })
+        menu.AddItem(tr("Remove Bookmark"), "list-remove-symbolic", fn() void capture($target) { removeBookmark(target) })
         menu.Popup()
         discard click.SetState(.Claimed)
     })
@@ -356,7 +356,7 @@ fn rebuildDevices() void {
     const ui = shownUi() else { return }
     clearBox(ui.Devices)
     ui.Devices.Append(sit.NewSeparator(.Horizontal))
-    ui.Devices.Append(sinty.NewSidebarSectionLabel("Devices"))
+    ui.Devices.Append(sinty.NewSidebarSectionLabel(tr("Devices")))
     const button = sit.NewButton()
     button.AddCssClass("flat")
     const row = iconRow("drive-multidisk-symbolic", tr("Disks"), 8)
@@ -659,7 +659,7 @@ fn showDisksPage() void {
     const ui = shownUi() else { return }
     stopWatching()
     clearBox(ui.PathBar)
-    appendPathRoot(ui.PathBar, "drive-harddisk-symbolic", "Disks", fn() void { showDisksPage() })
+    appendPathRoot(ui.PathBar, "drive-harddisk-symbolic", tr("Disks"), fn() void { showDisksPage() })
     sit.ReleaseChildren(ui.DisksBox)
     ui.DisksBox.RemoveAll()
     setCurrentFolder("")
@@ -667,11 +667,11 @@ fn showDisksPage() void {
     ui.EmptyTrashButton.SetVisible(false)
     ui.CountLabel.SetLabel("")
     markDisksActive()
-    addDiskCard(ui.DisksBox, "File System", "/", "drive-harddisk", gio.HomeDirectory())
+    addDiskCard(ui.DisksBox, tr("File System"), "/", "drive-harddisk", gio.HomeDirectory())
     const linux = ushLinuxHome()
-    if linux != "" { addDiskCard(ui.DisksBox, "Linux files", linux, "ush-penguin", linux) }
+    if linux != "" { addDiskCard(ui.DisksBox, tr("Linux files"), linux, "ush-penguin", linux) }
     const developer = ushDevHome()
-    if developer != "" { addDiskCard(ui.DisksBox, "Developer files", developer, "applications-engineering", developer) }
+    if developer != "" { addDiskCard(ui.DisksBox, tr("Developer files"), developer, "applications-engineering", developer) }
     listStorage().Each(fn(index i32, entry storageEntry) void capture(ui) {
         discard index
         if entry.path != "" {

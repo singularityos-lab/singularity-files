@@ -148,11 +148,11 @@ fn updateOpsBanner() void {
 fn opsLine(ops col.Vec<FileOp>, active i32, finished bool, skipped i32) String {
     if active == 0 && finished {
         if skipped > 0 return gio.StrdupPrintf(tr("Done, %s"), [gio.PrintfS(skippedText(skipped))])
-        return "Done"
+        return tr("Done")
     }
-    if ops.Len() != 1 return format.I32(active) + " file operations"
+    if ops.Len() != 1 return operationsText(active)
     const op = col.At(ops, 0)
-    if op.Errored return "Failed: " + op.ErrorMessage
+    if op.Errored return gio.StrdupPrintf(tr("Failed: %s"), [gio.PrintfS(op.ErrorMessage)])
     var line = if op.Waiting {
         gio.StrdupPrintf(tr("%s, waiting for your choice"), [gio.PrintfS(op.DisplayName)])
     } else {
@@ -162,8 +162,14 @@ fn opsLine(ops col.Vec<FileOp>, active i32, finished bool, skipped i32) String {
     line
 }
 
+/// How many items to say, as far as a plural form can count.
+fn itemCount(count u32) i32 {
+    const known = i32.From(count) else { return 2147483647 }
+    known
+}
+
 fn updateCountLabel() void {
     const ui = shownUi() else { return }
     const count = ui.Store.GetNItems()
-    ui.CountLabel.SetLabel(if count == 1 { "1 item" } else { format.U32(count) + " items" })
+    ui.CountLabel.SetLabel(gio.StrdupPrintf(trN("%d item", "%d items", itemCount(count)), [gio.PrintfD(i64.From(itemCount(count)))]))
 }

@@ -291,14 +291,14 @@ fn isRunnable(item FileItem) bool {
 fn runProgram(item FileItem) void {
     const path = item.Path()
     if path == "" return
-    spawnIn(gio.PathDirname(path), gio.ShellQuote(path), "Run as program failed: ")
+    spawnIn(gio.PathDirname(path), gio.ShellQuote(path), tr("Run as program failed:") + " ")
 }
 
 fn launchTerminal() void {
     const folder = currentPath()
     if currentFolder() == "" return
     const line = if folder != "" { "singularity-leafs " + gio.ShellQuote(folder) } else { "singularity-leafs" }
-    spawnIn("", line, "Failed to launch terminal: ")
+    spawnIn("", line, tr("Failed to launch terminal:") + " ")
 }
 
 fn spawnIn(folder String, line String, warning String) void {

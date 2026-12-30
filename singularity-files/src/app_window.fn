@@ -47,9 +47,9 @@ fn windowTitle() String {
         Some(title): { return title }
         None: {}
     }
-    if !pickerActive() { return "Files" }
-    if isSaveMode() { return "Save File" }
-    if isDirectoryMode() { "Select Folder" } else { "Select File" }
+    if !pickerActive() { return tr("Files") }
+    if isSaveMode() { return tr("Save File") }
+    if isDirectoryMode() { tr("Select Folder") } else { tr("Select File") }
 }
 
 fn acceptButtonLabel() String {
@@ -317,28 +317,28 @@ fn sidebarScroll(places sit.Box) sit.ScrolledWindow {
 }
 
 fn addHomePlaces(places sit.Box) void {
-    addPlace(places, "Home", gio.HomeDirectory(), "user-home-symbolic")
-    addPlace(places, "Documents", specialPath(.Documents), "folder-documents-symbolic")
-    addPlace(places, "Downloads", specialPath(.Download), "folder-download-symbolic")
-    addPlace(places, "Pictures", specialPath(.Pictures), "folder-pictures-symbolic")
-    addPlace(places, "Music", specialPath(.Music), "folder-music-symbolic")
-    addPlace(places, "Videos", specialPath(.Videos), "folder-videos-symbolic")
+    addPlace(places, tr("Home"), gio.HomeDirectory(), "user-home-symbolic")
+    addPlace(places, tr("Documents"), specialPath(.Documents), "folder-documents-symbolic")
+    addPlace(places, tr("Downloads"), specialPath(.Download), "folder-download-symbolic")
+    addPlace(places, tr("Pictures"), specialPath(.Pictures), "folder-pictures-symbolic")
+    addPlace(places, tr("Music"), specialPath(.Music), "folder-music-symbolic")
+    addPlace(places, tr("Videos"), specialPath(.Videos), "folder-videos-symbolic")
 }
 
 fn fillPlaces(places sit.Box) void {
-    addPlace(places, "Recent", "recent://", "document-open-recent-symbolic")
+    addPlace(places, tr("Recent"), "recent://", "document-open-recent-symbolic")
     places.Append(sit.NewSeparator(.Horizontal))
     addHomePlaces(places)
     places.Append(sit.NewSeparator(.Horizontal))
-    addPlace(places, "Trash", "trash://", "user-trash-symbolic")
+    addPlace(places, tr("Trash"), "trash://", "user-trash-symbolic")
     watchTrash()
-    addPlace(places, "Network", "smb://", "network-workgroup-symbolic")
+    addPlace(places, tr("Network"), "smb://", "network-workgroup-symbolic")
     const linuxHome = ushLinuxHome()
     if linuxHome != "" {
         places.Append(sit.NewSeparator(.Horizontal))
-        addPlace(places, "Linux files", linuxHome, "ush-penguin-symbolic")
+        addPlace(places, tr("Linux files"), linuxHome, "ush-penguin-symbolic")
     }
-    addPlace(places, "Developer files", ushDevHome(), "applications-engineering-symbolic")
+    addPlace(places, tr("Developer files"), ushDevHome(), "applications-engineering-symbolic")
 }
 
 /// Lists the devices again when a volume or the health of a drive changes.

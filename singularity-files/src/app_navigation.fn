@@ -389,7 +389,7 @@ fn openRecent() void {
     const items = listRecent()
     showItems(items)
     clearBox(ui.PathBar)
-    appendPathRoot(ui.PathBar, "document-open-recent-symbolic", "Recent", fn() void { navigateToUri("recent://") })
+    appendPathRoot(ui.PathBar, "document-open-recent-symbolic", tr("Recent"), fn() void { navigateToUri("recent://") })
     setCurrentFolder("")
     updateMenuActions()
     ui.EmptyTrashButton.SetVisible(false)
@@ -404,7 +404,7 @@ fn openNetwork() void {
     first.Push(connectServerItem())
     showItems(first)
     clearBox(ui.PathBar)
-    appendPathRoot(ui.PathBar, "network-workgroup-symbolic", "Network", fn() void { navigateToUri("smb://") })
+    appendPathRoot(ui.PathBar, "network-workgroup-symbolic", tr("Network"), fn() void { navigateToUri("smb://") })
     setCurrentFolder("smb://")
     updateMenuActions()
     ui.EmptyTrashButton.SetVisible(false)
@@ -571,11 +571,11 @@ fn updatePathBar(location String) void {
         return
     }
     if text.StartsWith(location, "trash://") {
-        appendPathRoot(bar, "user-trash-symbolic", "Trash", fn() void { navigateToUri("trash://") })
+        appendPathRoot(bar, "user-trash-symbolic", tr("Trash"), fn() void { navigateToUri("trash://") })
         return
     }
     if text.StartsWith(location, "smb://") {
-        appendPathRoot(bar, "network-workgroup-symbolic", "Network", fn() void { navigateToUri("smb://") })
+        appendPathRoot(bar, "network-workgroup-symbolic", tr("Network"), fn() void { navigateToUri("smb://") })
         return
     }
     if isAddress(location) {

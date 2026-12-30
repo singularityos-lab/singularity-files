@@ -960,7 +960,7 @@ fn chooseCloudUpload() void {
     dialog.SetAcceptLabel(tr("Upload"))
     dialog.OpenMultipleAsync(.Some(ui.window.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void {
         const chosen = asked.OpenMultipleFinish($result) else problem {
-            warnDialog("Upload", problem)
+            warnDialog(tr("Upload"), problem)
             return
         }
         uploadCloudFiles(listedFiles($chosen))
@@ -1048,7 +1048,7 @@ fn saveCloudCopy(entry services.CloudEntry) void {
     const wanted = entry.Clone()
     dialog.SaveAsync(.Some(ui.window.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($wanted, $drive) {
         const chosen = asked.SaveFinish($result) else problem {
-            warnDialog("Save", problem)
+            warnDialog(tr("Save"), problem)
             return
         }
         downloadCloudCopy(drive, wanted, locationOf(chosen))

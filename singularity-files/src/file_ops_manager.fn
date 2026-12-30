@@ -205,9 +205,17 @@ fn stopOf(id i32) concurrent.Cancellation {
 }
 
 fn opTitle(isMove bool, sources texts.List, folder String) String {
-    const verb = if isMove { "Moving" } else { "Copying" }
-    if sources.Len() == 1 return verb + " " + gio.PathBasename(sources.At(0))
-    verb + " " + format.I32(sources.Len()) + " items to " + gio.PathBasename(folder)
+    const count = sources.Len()
+    if count == 1 {
+        const one = if isMove { tr("Moving %s") } else { tr("Copying %s") }
+        return gio.StrdupPrintf(one, [gio.PrintfS(gio.PathBasename(sources.At(0)))])
+    }
+    const many = if isMove {
+        trN("Moving %d item to %s", "Moving %d items to %s", count)
+    } else {
+        trN("Copying %d item to %s", "Copying %d items to %s", count)
+    }
+    gio.StrdupPrintf(many, [gio.PrintfD(i64.From(count)), gio.PrintfS(gio.PathBasename(folder))])
 }
 
 /// Copies or moves items into a folder and returns the number of the operation.
@@ -224,9 +232,9 @@ fn startTransfer(sources texts.List, folder String, isMove bool, $ending fn(File
 /// Moves items to the Trash and returns the number of the operation.
 fn startTrash(sources texts.List, $ending fn(FileOp) void) i32 {
     const title = if sources.Len() == 1 {
-        "Moving " + gio.PathBasename(sources.At(0)) + " to Trash"
+        gio.StrdupPrintf(tr("Moving %s to Trash"), [gio.PrintfS(gio.PathBasename(sources.At(0)))])
     } else {
-        "Moving " + format.I32(sources.Len()) + " items to Trash"
+        gio.StrdupPrintf(trN("Moving %d item to Trash", "Moving %d items to Trash", sources.Len()), [gio.PrintfD(i64.From(sources.Len()))])
     }
     const id = addOp(title, .Transfer, true, sources.Len(), $ending)
     const items = sources.Copy()
@@ -471,8 +479,12 @@ fn scheduleEmit() void {
     })
 }
 
+fn operationsText(count i32) String {
+    gio.StrdupPrintf(trN("%d file operation", "%d file operations", count), [gio.PrintfD(i64.From(count))])
+}
+
 fn launcherLabel(active i32) String {
-    if active != 1 return format.I32(active) + " file operations"
+    if active != 1 return operationsText(active)
     const ops = listOps()
     var index = 0
     while index < ops.Len() {
@@ -480,7 +492,7 @@ fn launcherLabel(active i32) String {
         if !op.Finished return text.Copy(op.DisplayName)
         index += 1
     }
-    "Working…"
+    tr("Working…")
 }
 
 /// Tells the dock how many operations run and how far they are.

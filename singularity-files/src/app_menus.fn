@@ -58,18 +58,18 @@ fn showBackgroundMenu(widget sit.Widget, x f64, y f64) void {
     addNewDocumentMenu(menu)
     if clipboardFiles().Len() > 0 {
         menu.AddSeparator()
-        menu.AddItem("Paste", "edit-paste-symbolic", fn() void { pasteFiles() })
+        menu.AddItem(tr("Paste"), "edit-paste-symbolic", fn() void { pasteFiles() })
     }
     menu.AddSeparator()
-    menu.AddItem("Open Terminal Here", "utilities-terminal-symbolic", fn() void { launchTerminal() })
+    menu.AddItem(tr("Open Terminal Here"), "utilities-terminal-symbolic", fn() void { launchTerminal() })
     const owner = widget.AsWidget()
-    menu.AddItem("Copy Path", "edit-copy-symbolic", fn() void capture(owner) {
+    menu.AddItem(tr("Copy Path"), "edit-copy-symbolic", fn() void capture(owner) {
         const folder = currentFolder()
         if folder != "" { owner.GetClipboard().SetText(folder) }
     })
     if selectedItems().Len() > 0 {
         menu.AddSeparator()
-        menu.AddItem("Compress Selected…", "package-x-generic-symbolic", fn() void { compressSelectedFiles() })
+        menu.AddItem(tr("Compress Selected…"), "package-x-generic-symbolic", fn() void { compressSelectedFiles() })
     }
     menu.Popup()
 }
@@ -206,7 +206,7 @@ fn showContextMenu(widget sit.Widget, item FileItem, x f64, y f64) void {
     addLinuxItems(menu, item)
     menu.AddSeparator()
     const shown = item.Clone()
-    menu.AddItem("Properties", "document-properties-symbolic", fn() void capture($shown) { showProperties(.Some(shown.Clone())) })
+    menu.AddItem(tr("Properties"), "document-properties-symbolic", fn() void capture($shown) { showProperties(.Some(shown.Clone())) })
     menu.Popup()
 }
 
@@ -228,7 +228,7 @@ fn restoreTrashed(item FileItem) String {
 
 fn addTrashItems(menu sinty.ContextMenu, item FileItem) void {
     const restored = item.Clone()
-    menu.AddItem("Restore", "edit-undo-symbolic", fn() void capture($restored) {
+    menu.AddItem(tr("Restore"), "edit-undo-symbolic", fn() void capture($restored) {
         const source = restored.Clone()
         discard sinty.RunWithResult<String>(fn() String capture($source) { restoreTrashed(source) }, fn(problem String) void {
             if problem != "" {
@@ -239,7 +239,7 @@ fn addTrashItems(menu sinty.ContextMenu, item FileItem) void {
         })
     })
     const dropped = text.Copy(item.Location)
-    menu.AddItem("Delete Permanently", "edit-delete-symbolic", fn() void capture($dropped) {
+    menu.AddItem(tr("Delete Permanently"), "edit-delete-symbolic", fn() void capture($dropped) {
         const path = realPath(dropped)
         discard sinty.RunWithResult<String>(fn() String capture($path) {
             const stop = concurrent.NewCancellationSource()
@@ -256,7 +256,7 @@ fn addTrashItems(menu sinty.ContextMenu, item FileItem) void {
 
 fn addFileItems(menu sinty.ContextMenu, widget sit.Widget, item FileItem) void {
     const opened = item.Clone()
-    menu.AddItem("Open", "document-open-symbolic", fn() void capture($opened) {
+    menu.AddItem(tr("Open"), "document-open-symbolic", fn() void capture($opened) {
         if opened.IsFolder { navigateUser(opened.Location) } else { launchFile(opened.Location) }
     })
     if !item.IsFolder { addPlainFileItems(menu, item) }
@@ -266,7 +266,7 @@ fn addFileItems(menu sinty.ContextMenu, widget sit.Widget, item FileItem) void {
         menu.AddItem(tr("Compress…"), "package-x-generic-symbolic", fn() void { compressSelectedFiles() })
     }
     const renamed = item.Clone()
-    menu.AddItem("Rename", "document-edit-symbolic", fn() void capture($renamed) { startInlineRename(renamed) })
+    menu.AddItem(tr("Rename"), "document-edit-symbolic", fn() void capture($renamed) { startInlineRename(renamed) })
     menu.AddSeparator()
     const shared = menuTargetFiles(item)
     menu.AddItem(tr("Share…"), "singularity-share-symbolic", fn() void capture($shared) { shareFiles(shared) })
@@ -276,9 +276,9 @@ fn addFileItems(menu sinty.ContextMenu, widget sit.Widget, item FileItem) void {
         menu.AddItem(tr("Copy Link"), "insert-link-symbolic", fn() void capture($linked) { copyLinkFiles(linked) })
     }
     const copied = item.Clone()
-    menu.AddItem("Copy", "edit-copy-symbolic", fn() void capture($copied) { clipboardForMenu(copied, false) })
+    menu.AddItem(tr("Copy"), "edit-copy-symbolic", fn() void capture($copied) { clipboardForMenu(copied, false) })
     const cut = item.Clone()
-    menu.AddItem("Cut", "edit-cut-symbolic", fn() void capture($cut) {
+    menu.AddItem(tr("Cut"), "edit-cut-symbolic", fn() void capture($cut) {
         clipboardForMenu(cut, true)
         refreshFolder()
     })
@@ -290,7 +290,7 @@ fn addFileItems(menu sinty.ContextMenu, widget sit.Widget, item FileItem) void {
         })
     } else {
         const trashed = text.Copy(item.Location)
-        menu.AddItem("Move to Trash", "user-trash-symbolic", fn() void capture($trashed) {
+        menu.AddItem(tr("Move to Trash"), "user-trash-symbolic", fn() void capture($trashed) {
             const path = text.Copy(trashed)
             discard sinty.RunWithResult<String>(fn() String capture($path) {
                 match gio.FileTrash(path) {
@@ -313,9 +313,9 @@ fn addFolderItems(menu sinty.ContextMenu, path String) void {
     menu.AddSeparator()
     const folder = text.Copy(path)
     if isBookmarked(path) {
-        menu.AddItem("Remove from Bookmarks", "user-bookmarks-symbolic", fn() void capture($folder) { removeBookmark(folder) })
+        menu.AddItem(tr("Remove from Bookmarks"), "user-bookmarks-symbolic", fn() void capture($folder) { removeBookmark(folder) })
     } else {
-        menu.AddItem("Add to Bookmarks", "bookmark-new-symbolic", fn() void capture($folder) { addBookmark(folder) })
+        menu.AddItem(tr("Add to Bookmarks"), "bookmark-new-symbolic", fn() void capture($folder) { addBookmark(folder) })
     }
     const source = text.Copy(path)
     menu.AddItem(tr("Save as Folder Template…"), "folder-templates-symbolic", fn() void capture($source) { saveAsFolderTemplate(source) })
@@ -340,11 +340,11 @@ fn addPlainFileItems(menu sinty.ContextMenu, item FileItem) void {
     menu.AddItem(tr("Open With…"), "preferences-other-symbolic", fn() void capture($chosen) { openFileWith(chosen) })
     if isRunnable(item) {
         const program = item.Clone()
-        menu.AddItem("Run as Program", "system-run-symbolic", fn() void capture($program) { runProgram(program) })
+        menu.AddItem(tr("Run as Program"), "system-run-symbolic", fn() void capture($program) { runProgram(program) })
     }
     if text.StartsWith(item.ContentType, "image/") {
         const picture = item.Uri()
-        menu.AddItem("Set as Wallpaper", "preferences-desktop-wallpaper-symbolic", fn() void capture($picture) {
+        menu.AddItem(tr("Set as Wallpaper"), "preferences-desktop-wallpaper-symbolic", fn() void capture($picture) {
             const settings = sinty.SafeSettings("dev.sinty.desktop") else { return }
             discard settings.SetString("background-picture-uri", picture)
         })
@@ -393,12 +393,12 @@ fn addLinuxItems(menu sinty.ContextMenu, item FileItem) void {
     menu.AddSeparator()
     const trusted = ushIsDirTrusted(target)
     const path = text.Copy(target)
-    menu.AddItem(if trusted { "Stop sharing with Linux" } else { "Share with Linux" }, "drive-harddisk-symbolic",
+    menu.AddItem(if trusted { tr("Stop sharing with Linux") } else { tr("Share with Linux") }, "drive-harddisk-symbolic",
         fn() void capture($path, trusted) { ushSetDirShared(path, !trusted) })
     if ushDevHome() == "" { return }
     const known = ushIsDevDirTrusted(target)
     const place = text.Copy(target)
-    const label = if known { "Stop sharing with the developer shell" } else { "Share with the developer shell" }
+    const label = if known { tr("Stop sharing with the developer shell") } else { tr("Share with the developer shell") }
     menu.AddItem(label, "applications-engineering-symbolic", fn() void capture($place, known) { ushSetDevDirShared(place, !known) })
 }
 
@@ -418,10 +418,10 @@ fn showColumnMenu(widget sit.Widget, x f64, y f64) void {
     label.AddCssClass("caption")
     label.SetMarginBottom(4)
     box.Append(label)
-    addColumnCheck(box, "Author", columns.author)
-    addColumnCheck(box, "Size", columns.size)
-    addColumnCheck(box, "Type", columns.kind)
-    addColumnCheck(box, "Modified", columns.modified)
+    addColumnCheck(box, tr("Author"), columns.author)
+    addColumnCheck(box, tr("Size"), columns.size)
+    addColumnCheck(box, tr("Type"), columns.kind)
+    addColumnCheck(box, tr("Modified"), columns.modified)
     popover.SetChild(box)
     releaseOnClose(popover)
     popover.Popup()

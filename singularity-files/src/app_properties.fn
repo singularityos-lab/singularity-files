@@ -102,26 +102,26 @@ fn parentPath(location String) String {
 
 fn folderProperties(box sit.Box, folder String) void {
     const grid = propertiesHead(box, sit.NewImageFromIconName("folder"), locationName(folder))
-    propertyRow(grid, 0, "Type:", "Directory")
-    propertyRow(grid, 1, "Size:", "--")
-    if locationParent(folder) != "" { propertyRow(grid, 2, "Location:", parentPath(folder)) }
+    propertyRow(grid, 0, tr("Type:"), tr("Folder"))
+    propertyRow(grid, 1, tr("Size:"), "--")
+    if locationParent(folder) != "" { propertyRow(grid, 2, tr("Location:"), parentPath(folder)) }
 }
 
 fn fillProperties(box sit.Box, item FileItem) void {
     const icon = sit.NewImage()
     icon.SetFromGicon($itemIcon(item))
     const grid = propertiesHead(box, icon, item.Name)
-    propertyRow(grid, 0, "Type:", if item.ContentType == "" { "Unknown" } else { text.Copy(item.ContentType) })
-    propertyRow(grid, 1, "Size:", sizeOfBytes(item.Size))
+    propertyRow(grid, 0, tr("Type:"), if item.ContentType == "" { tr("Unknown") } else { text.Copy(item.ContentType) })
+    propertyRow(grid, 1, tr("Size:"), sizeOfBytes(item.Size))
     var row = 2
     if locationParent(item.Location) != "" {
-        propertyRow(grid, row, "Location:", parentPath(item.Location))
+        propertyRow(grid, row, tr("Location:"), parentPath(item.Location))
         row += 1
     }
     if item.Modified > 0 {
         match gio.NewDateTimeFromUnixLocal(item.Modified) {
             Some(moment): {
-                propertyRow(grid, row, "Modified:", dateText(moment, "%Y-%m-%d %H:%M"))
+                propertyRow(grid, row, tr("Modified:"), dateText(moment, "%Y-%m-%d %H:%M"))
                 row += 1
             }
             None: {}
@@ -129,7 +129,7 @@ fn fillProperties(box sit.Box, item FileItem) void {
     }
     match gio.Stat(realPath(item.Location)) {
         Ok(info): {
-            propertyRow(grid, row, "Permissions:", permissionsText(info.Mode))
+            propertyRow(grid, row, tr("Permissions:"), permissionsText(info.Mode))
             row += 1
         }
         Err(_): {}
