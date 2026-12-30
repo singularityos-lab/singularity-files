@@ -168,11 +168,23 @@ fn pasteFiles() void {
     refreshFolder()
 }
 
-/// Gives a clipboard command to the text field in focus; false when there is none.
+/// Gives a clipboard command to the text field in focus; false when the files of the window should take it, which
+/// never happens while a dialog is open over them.
 fn editableCommand(name String) bool {
-    const window = nativeWindow() else { return false }
-    const focus = window.GetFocus() else { return false }
-    const field = focus.AsEditable() else { return false }
+    const main = nativeWindow() else { return false }
+    var window = main
+    match sit.ApplicationGetDefault() {
+        Some(application): {
+            match application.GetActiveWindow() {
+                Some(active): { window = active }
+                None: {}
+            }
+        }
+        None: {}
+    }
+    const above = sinty.WidgetKey(window) != sinty.WidgetKey(main)
+    const focus = window.GetFocus() else { return above }
+    const field = focus.AsEditable() else { return above }
     if name == "select-all" {
         field.SelectRegion(0, -1)
         return true

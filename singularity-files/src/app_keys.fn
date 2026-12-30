@@ -46,7 +46,7 @@ fn onKeyPressed(value u32, modifiers u32) bool {
         return true
     }
     if ctrl { return pressControl(value, shift) }
-    pressPlain(ui, value)
+    pressPlain(ui, value, modifiers)
 }
 
 fn pressEscape(ui FilesUi) bool {
@@ -118,7 +118,7 @@ fn pressControl(value u32, shift bool) bool {
     false
 }
 
-fn pressPlain(ui FilesUi, value u32) bool {
+fn pressPlain(ui FilesUi, value u32, modifiers u32) bool {
     if value == sit.KeyDelete() || value == sit.KeyKP_Delete() {
         trashSelected()
         return true
@@ -132,7 +132,8 @@ fn pressPlain(ui FilesUi, value u32) bool {
         return true
     }
     if value == sit.Keyasciitilde() && showHomeEntry() return true
-    if bar && viewHasFocus(ui) {
+    const held = (modifiers & (sit.ModifierTypeAltMask() | sit.ModifierTypeSuperMask())) != 0
+    if bar && !held && !menuHasFocus() {
         const letter = sit.KeyvalToUnicode(value)
         if letter > 32 && letter != 127 {
             startTyping(ui, letter)
@@ -226,10 +227,14 @@ fn revealRow(ui FilesUi, position u32) void {
     ui.Columns.ScrollTo(position, .None, flags, sit.NewScrollInfo())
 }
 
-fn viewHasFocus(ui FilesUi) bool {
+/// Whether the focus is in a menu, where a letter picks an entry.
+fn menuHasFocus() bool {
     const window = nativeWindow() else { return false }
-    const focus = window.GetFocus() else { return false }
-    holdsWidget(ui.Columns, focus) || holdsWidget(ui.Grid, focus) || holdsWidget(ui.Browser.Root, focus)
+    var at = window.GetFocus()
+    while true {
+        const widget = at else { return false }
+        if widget.AsPopover().IsSome() return true
+        at = widget.GetParent()
+    }
+    false
 }
-
-fn holdsWidget(root sit.Widget, child sit.Widget) bool { sinty.WidgetKey(root) == sinty.WidgetKey(child) || child.IsAncestor(root) }
