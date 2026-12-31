@@ -45,7 +45,7 @@ fn viewMenu() sit.Menu {
     const shown = sit.NewMenu()
     shown.AppendSection(.None, sinty.MenuOf([
         sinty.NewMenuLine(tr("Grid View"), "app.view-mode('grid')"), sinty.NewMenuLine(tr("List View"), "app.view-mode('list')"),
-        sinty.NewMenuLine(tr("Column View"), "app.view-mode('column')")
+        sinty.NewMenuLine(tr("Compact View"), "app.view-mode('compact')"), sinty.NewMenuLine(tr("Column View"), "app.view-mode('column')")
     ]))
     const sorting = sit.NewMenu()
     sorting.AppendSection(.None, sinty.MenuOf([

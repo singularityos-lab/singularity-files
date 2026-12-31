@@ -67,16 +67,19 @@ fn swapInBox(row sit.Box, old sit.Widget, next sit.Widget) void {
     }
 }
 
+fn viewRoot(ui FilesUi, mode String) sit.WidgetRef {
+    if mode == "grid" return ui.Grid.AsWidget()
+    if mode == "compact" return ui.Compact.AsWidget()
+    if mode == "column" return ui.Browser.Root.AsWidget()
+    ui.Columns.AsWidget()
+}
+
 /// Edits the name of a file in its row, or in a dialog when the row is not on screen.
 fn startInlineRename(item FileItem) void {
     if renamingActive() { commitInlineRename() }
     const ui = shownUi() else { return }
     const mode = viewMode()
-    const root = if mode == "grid" {
-        ui.Grid.AsWidget()
-    } else {
-        if mode == "column" { ui.Browser.Root.AsWidget() } else { ui.Columns.AsWidget() }
-    }
+    const root = viewRoot(ui, mode)
     const holder = widgetShowing(root, item.Location) else {
         showRenameDialog(item)
         return

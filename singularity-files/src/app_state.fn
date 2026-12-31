@@ -16,6 +16,7 @@ struct FilesUi {
     Selection sit.MultiSelection
     Columns sit.ColumnView
     Grid sit.GridView
+    Compact sit.GridView
     EmptyHolder sit.Box
     Browser sinty.ColumnBrowser
     DisksBox sit.FlowBox

@@ -11,6 +11,7 @@ The sidebar lists Recent, your personal folders, the Trash, Network, your disks 
 
 - **Grid View** shows icons and thumbnails.
 - **List View** shows one file per row, with size, type and date.
+- **Compact View** lists the names in columns that scroll sideways.
 - **Column View** opens each folder in a new column on the right.
 
 Switch between them from the **View** menu or with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd>. Press <kbd>Ctrl</kbd>+<kbd>Plus</kbd> and <kbd>Ctrl</kbd>+<kbd>Minus</kbd> to change the size of the icons.

@@ -9,7 +9,7 @@
     <key name="view-mode" type="s">
       <default>'list'</default>
       <summary>View mode</summary>
-      <description>The view mode of the file manager (list, grid, or column).</description>
+      <description>The view mode of the file manager (list, compact, grid or column).</description>
     </key>
     <key name="sort-method" type="s">
       <default>'name'</default>

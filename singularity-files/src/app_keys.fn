@@ -224,6 +224,10 @@ fn revealRow(ui FilesUi, position u32) void {
         ui.Grid.ScrollTo(position, flags, sit.NewScrollInfo())
         return
     }
+    if viewMode() == "compact" {
+        ui.Compact.ScrollTo(position, flags, sit.NewScrollInfo())
+        return
+    }
     ui.Columns.ScrollTo(position, .None, flags, sit.NewScrollInfo())
 }
 

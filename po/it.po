@@ -224,6 +224,12 @@ msgstr "Chiudi"
 msgid "Close Window"
 msgstr "Chiudi finestra"
 
+msgid "Compact View"
+msgstr "Vista compatta"
+
+msgid "Compact"
+msgstr "Compatta"
+
 msgid "Column View"
 msgstr "Vista a colonne"
 

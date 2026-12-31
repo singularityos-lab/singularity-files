@@ -14,6 +14,7 @@ struct fileViews {
     selection sit.MultiSelection
     list sinty.DataListView
     grid sinty.DataGridView
+    compact sinty.DataGridView
     empty sit.Box
     browser sinty.ColumnBrowser
     disks sit.FlowBox
@@ -65,6 +66,20 @@ fn avatarPath(user String) String {
     if gio.FileTest(path, gio.FileTestExists()) { path } else { "" }
 }
 
+/// Shows a file in a cell made of a small picture and a name.
+fn bindNameCell(row sit.ListItem) void {
+    const item = listItemOf(row) else { return }
+    const box = row.GetChild() else { return }
+    const first = box.GetFirstChild() else { return }
+    const image = first.AsImage() else { return }
+    const second = first.GetNextSibling() else { return }
+    const label = second.AsLabel() else { return }
+    keepRowItem(box, item.Key)
+    label.SetLabel(item.Name)
+    bindThumbnail(image, .None, item, 24, true)
+    setClass(box, "cut", isCut(item))
+}
+
 fn nameFactory() sit.SignalListItemFactory {
     const factory = sit.NewSignalListItemFactory()
     discard factory.OnSetup(fn(row sit.ListItem) void {
@@ -76,18 +91,7 @@ fn nameFactory() sit.SignalListItemFactory {
         attachFileDrag(box)
         row.SetChild(box)
     })
-    discard factory.OnBind(fn(row sit.ListItem) void {
-        const item = listItemOf(row) else { return }
-        const box = row.GetChild() else { return }
-        const first = box.GetFirstChild() else { return }
-        const image = first.AsImage() else { return }
-        const second = first.GetNextSibling() else { return }
-        const label = second.AsLabel() else { return }
-        keepRowItem(box, item.Key)
-        label.SetLabel(item.Name)
-        bindThumbnail(image, .None, item, 24, true)
-        setClass(box, "cut", isCut(item))
-    })
+    discard factory.OnBind(bindNameCell)
     factory
 }
 
@@ -305,6 +309,7 @@ fn newGridCell(row sit.ListItem) void {
     discard menu.OnPressed(fn(count i32, x f64, y f64) void capture(box) {
         discard count
         const item = rowItem(box) else { return }
+        selectForMenu(item)
         showContextMenu(box, item, x, y)
     })
     box.AddController(menu)
@@ -351,6 +356,44 @@ fn setupGrid(grid sinty.DataGridView) void {
     grid.OnBackgroundRightClicked(fn(x f64, y f64) void capture(scroll) { showBackgroundMenu(scroll, x, y) })
 }
 
+fn newCompactCell(row sit.ListItem) void {
+    const box = sit.NewBox(.Horizontal, 8)
+    box.AddCssClass("file-compact-item")
+    const image = sit.NewImage()
+    image.SetPixelSize(24)
+    const label = sit.NewLabel("")
+    label.SetXalign(0.0)
+    label.SetEllipsize(.End)
+    label.SetMaxWidthChars(32)
+    box.Append(image)
+    box.Append(label)
+    const menu = sit.NewGestureClick()
+    menu.SetButton(3)
+    discard menu.OnPressed(fn(count i32, x f64, y f64) void capture(box) {
+        discard count
+        const item = rowItem(box) else { return }
+        selectForMenu(item)
+        showContextMenu(box, item, x, y)
+    })
+    box.AddController(menu)
+    attachFileDrag(box)
+    row.SetChild(box)
+}
+
+/// The names in columns that scroll sideways, each with a small picture.
+fn setupCompact(compact sinty.DataGridView) void {
+    const table = compact.Grid()
+    table.AddCssClass("file-grid")
+    table.AddCssClass("compact")
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(row sit.ListItem) void { newCompactCell(row) })
+    discard factory.OnBind(bindNameCell)
+    compact.SetFactory(factory)
+    discard table.OnActivate(fn(position u32) void { onItemActivated(position) })
+    const scroll = compact.Scroll()
+    compact.OnBackgroundRightClicked(fn(x f64, y f64) void capture(scroll) { showBackgroundMenu(scroll, x, y) })
+}
+
 fn addViewKeys(widget sit.Widget) void {
     const keys = sit.NewEventControllerKey()
     keys.SetPropagationPhase(.Capture)
@@ -386,6 +429,10 @@ fn setupFileView(container sit.ScrolledWindow) fileViews {
     addViewKeys(list.Columns())
     addViewKeys(grid.Grid())
     discard stack.AddTitled(grid.Root, "grid", tr("Grid"))
+    const compact = sinty.NewDataColumnsView()
+    setupCompact(compact)
+    addViewKeys(compact.Grid())
+    discard stack.AddTitled(compact.Root, "compact", tr("Compact"))
     const empty = sit.NewBox(.Vertical, 0)
     empty.SetHexpand(true)
     empty.SetVexpand(true)
@@ -409,13 +456,14 @@ fn setupFileView(container sit.ScrolledWindow) fileViews {
     const mode = viewMode()
     stack.SetVisibleChildName(mode)
     sinty.ShowInVisibleView(stack, list, grid, selection)
+    sinty.ShowGridInVisibleView(stack, compact, selection)
     if mode == "column" {
         discard sit.AddIdle(200, fn() bool {
             if currentFolder() != "" { updateViewMode() }
             false
         })
     }
-    fileViews { stack = stack store = store selection = selection list = list grid = grid empty = empty browser = browser disks = disks }
+    fileViews { stack = stack store = store selection = selection list = list grid = grid compact = compact empty = empty browser = browser disks = disks }
 }
 
 fn disksPage(stack sit.Stack) sit.FlowBox {

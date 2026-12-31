@@ -224,14 +224,16 @@ fn toggleHidden() void {
     discard settings.SetBoolean("show-hidden", !settings.GetBoolean("show-hidden"))
 }
 
+fn nextView(mode String) String {
+    if mode == "list" return "compact"
+    if mode == "compact" return "grid"
+    if mode == "grid" return "column"
+    "list"
+}
+
 fn cycleView() void {
     const mode = viewMode()
-    const next = if mode == "list" {
-        "grid"
-    } else {
-        if mode == "grid" { "column" } else { "list" }
-    }
-    discard prefs().SetString("view-mode", next)
+    discard prefs().SetString("view-mode", nextView(mode))
 }
 
 fn zoomBy(change i32) void {

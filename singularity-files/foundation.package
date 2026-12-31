@@ -11,7 +11,7 @@ native_link archive target linux
 foreign c files-archive 0.2.0 path native abi c/v1
 dependency sit ^1.0.0 registry foundation
 dependency sit.gio ^1.0.0 registry foundation
-dependency sinty ^0.2.0 registry foundation
+dependency sinty ^0.2.16 registry foundation
 dependency sinty.collections ^0.1.1 registry foundation
 dependency sinty.i18n ^0.1.7 registry foundation
 dependency sinty.json ^0.1.5 registry foundation

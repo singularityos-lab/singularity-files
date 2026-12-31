@@ -258,6 +258,7 @@ fn addFilterChoice(window sinty.AppWindow) void {
 
 fn viewIcon(mode String) String {
     if mode == "grid" { return "view-grid-symbolic" }
+    if mode == "compact" { return "view-compact-symbolic" }
     if mode == "column" { "view-paged-symbolic" } else { "view-list-symbolic" }
 }
 
@@ -302,7 +303,7 @@ fn buildTools(window sinty.AppWindow, stack sit.Stack) toolParts {
     discard trash.OnClicked(fn() void { emptyTrash() })
     discard stack.OnVisibleChildName(fn() void capture(stack) {
         const child = stack.GetVisibleChildName()
-        if child != "list" && child != "grid" && child != "column" { return }
+        if child != "list" && child != "grid" && child != "compact" && child != "column" { return }
         if viewMode() != child { discard prefs().SetString("view-mode", child) }
         if child == "column" && currentFolder() != "" { restartColumns(currentFolder()) }
     })
@@ -472,7 +473,7 @@ fn showWindow(host sinty.AppHost) sinty.AppWindow {
     const places = buildSidebar(window, bookmarks, devices)
     keepUi(FilesUi {
         Host = host Window = window Views = files.stack Store = files.store Selection = files.selection
-        Columns = files.list.Columns() Grid = files.grid.Grid()
+        Columns = files.list.Columns() Grid = files.grid.Grid() Compact = files.compact.Grid()
         EmptyHolder = files.empty Browser = files.browser DisksBox = files.disks PathBar = bar.path.bar PathStack = bar.path.stack
         PathEntry = bar.path.entry SearchEntry = bar.path.search Completions = bar.path.completions CompletionList = bar.path.list
         SearchButton = bar.find BackButton = bar.back ForwardButton = bar.forward ShareButton = tools.share

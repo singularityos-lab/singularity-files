@@ -274,7 +274,7 @@ fn viewMode() String { prefs().GetString("view-mode") }
 fn showViewMode() void {
     const ui = shownUi() else { return }
     const mode = viewMode()
-    ui.Views.SetVisibleChildName(if mode == "grid" || mode == "column" { mode } else { "list" })
+    ui.Views.SetVisibleChildName(if mode == "grid" || mode == "compact" || mode == "column" { mode } else { "list" })
 }
 
 fn updateViewMode() void {
